@@ -1,0 +1,9 @@
+{
+  "id": "detail",
+  "scene": "scene:table",
+  "type": "image",
+  "camera": "Camera",
+  "width": 960,
+  "height": 960,
+  "script": "setup.py"
+}

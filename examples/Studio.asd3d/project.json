@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Studio • Field 35",
+  "blender": "5.3.1",
+  "defaults": { "width": 1280, "height": 720, "fps": 24, "samples": 16 }
+}

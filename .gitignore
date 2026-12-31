@@ -1,0 +1,8 @@
+.build/
+dist/
+node_modules/
+.DS_Store
+*.renders/
+__pycache__/
+*.py[cod]
+*.blend[0-9]*

@@ -1,0 +1,9 @@
+{
+  "id": "orbit",
+  "scene": "scene:table",
+  "type": "video",
+  "start": 1,
+  "end": 48,
+  "script": "move.py",
+  "params": { "startAngle": -37.25, "endAngle": 31.5 }
+}

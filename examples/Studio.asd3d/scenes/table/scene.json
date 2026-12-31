@@ -1,0 +1,5 @@
+{
+  "id": "table",
+  "script": "setup.py",
+  "uses": ["asset:rangefinder", "script:studio"]
+}
