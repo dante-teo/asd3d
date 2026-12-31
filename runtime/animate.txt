@@ -1,0 +1,5 @@
+import { shot, smooth } from "../../asd3d.ts"
+
+export default shot(({ t }) => ({
+  ring: { rotate: [90, 0, 180 * smooth(t)] },
+}))

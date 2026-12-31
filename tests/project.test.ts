@@ -1,3 +1,8 @@
+import { ref, type Nodes } from "../runtime/asd3d.ts";
+import { compiler } from "../src/geometry.ts";
+import { loadEntries } from "../src/nodes.ts";
+import { cachedFrame, recordFrame } from "../src/simcache.ts";
+import { latest, checkRelease } from "../engine/native/releases.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
@@ -11,11 +16,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { openWorkspace, outputPath, prune } from "../src/cache.ts";
-import { latest } from "../engine/manage.ts";
 import { add, init } from "../src/create.ts";
 import { loadProject, inspect } from "../src/project.ts";
 import { schema } from "../src/schema.ts";
-import { plan } from "../src/render.ts";
+import { plan } from "../src/jobs.ts";
 import { guideSections } from "../src/skills.ts";
 
 let dir: string, root: string;
@@ -49,16 +53,13 @@ test("resource IDs survive regrouping and references are transitive", () => {
   put("assets/wood/tést.png", "input");
   put("scripts/seat/script.json", {
     id: "seat",
-    source: "build.py",
+    source: "build.ts",
     uses: ["asset:wood"],
   });
-  put(
-    "scripts/seat/build.py",
-    "raise Exception('Never executed by inspection')",
-  );
+  put("scripts/seat/build.ts", "throw Error('Never executed by inspection')");
   put("scenes/studio/scene.json", {
     id: "studio",
-    script: "setup.py",
+    script: "setup.ts",
     uses: ["script:seat"],
   });
   mkdirSync(join(root, "assets/materials"));
@@ -78,20 +79,20 @@ test("resource IDs survive regrouping and references are transitive", () => {
 test("validate rejects missing, duplicate and circular references", () => {
   put("scenes/studio/scene.json", {
     id: "studio",
-    script: "setup.py",
+    script: "setup.ts",
     uses: ["asset:x"],
   });
   expect(() => loadProject(root)).toThrow("missing asset:x");
   put("assets/x/asset.json", {
     id: "x",
-    source: "model.py",
+    source: "model.ts",
     uses: ["asset:x"],
   });
   expect(() => loadProject(root)).toThrow("missing file");
-  put("assets/x/model.py", "");
+  put("assets/x/model.ts", "");
   expect(() => loadProject(root)).toThrow("Circular dependency");
-  put("assets/another/asset.json", { id: "x", source: "model.py" });
-  put("assets/another/model.py", "");
+  put("assets/another/asset.json", { id: "x", source: "model.ts" });
+  put("assets/another/model.ts", "");
   expect(() => loadProject(root)).toThrow("duplicate asset:x");
 });
 
@@ -139,7 +140,7 @@ test("manifest validation rejects inconsistent captures", () => {
   expect(() => loadProject(root)).toThrow("audio");
 });
 
-test("a migrated shot keeps explicitly declared assets available to Python", () => {
+test("a shot keeps explicitly declared assets available to TypeScript", () => {
   put("assets/sound/asset.json", { id: "sound", source: "sound.wav" });
   put("assets/sound/sound.wav", "fixture");
   const shot = loadProject(root).get("shot:turn");
@@ -147,7 +148,9 @@ test("a migrated shot keeps explicitly declared assets available to Python", () 
   const lib = loadProject(root);
   const turn = lib.get("shot:turn");
   if (turn.kind !== "shot") throw new Error();
-  expect(plan(lib, turn.data, {}).paths["asset:sound"]).toBe("assets/sound/sound.wav");
+  expect(plan(lib, turn.data, {}).paths["asset:sound"]).toBe(
+    "assets/sound/sound.wav",
+  );
 });
 
 test("image, video and preview plans keep separate files and stable timing", () => {
@@ -162,8 +165,8 @@ test("image, video and preview plans keep separate files and stable timing", () 
     video: true,
   });
   expect(job.scripts).toEqual([
-    "scenes/studio/setup.py",
-    "shots/turn/animate.py",
+    "scenes/studio/setup.ts",
+    "shots/turn/animate.ts",
   ]);
   const still = plan(lib, shot.data, {
     frame: 12,
@@ -176,25 +179,32 @@ test("image, video and preview plans keep separate files and stable timing", () 
     end: 12,
     filename: "turn.0000012.png",
     video: false,
-    settings: { width: 240, height: 136, samples: 2, device: "cpu", fps: 24 },
+    settings: {
+      engine: "cycles",
+      width: 240,
+      height: 136,
+      samples: 2,
+      device: "cpu",
+      fps: 24,
+    },
   });
   expect(() => plan(lib, shot.data, { frame: 49 })).toThrow("between");
 });
 
-test("all five schemas are available without Blender", () => {
+test("all five schemas are available offline", () => {
   for (const type of ["project", "asset", "script", "scene", "shot"])
     expect(schema(type)).toHaveProperty("$schema");
   expect(() => schema("__proto__")).toThrow("Choose");
 });
 
-test("CLI inspects untrusted files without executing scripts or starting Blender", () => {
+test("CLI inspects untrusted files without executing scripts or starting the renderer", () => {
   put(
-    "scenes/studio/setup.py",
-    `open(${JSON.stringify(join(dir, "touched"))},"w").close()`,
+    "scenes/studio/setup.ts",
+    `await Bun.write(${JSON.stringify(join(dir, "touched"))},"yes")`,
   );
   const cli = (...args: string[]) =>
     Bun.spawnSync([process.execPath, "src/cli.ts", ...args, "--json"], {
-      env: { ...process.env, ASD3D_BLENDER: "/missing/blender" },
+      env: { ...process.env, ASD3D_FFMPEG: "/missing/ffmpeg" },
     });
   const info = cli("inspect", root, "--ref", "scene:studio");
   expect(JSON.parse(info.stdout.toString()).references).toHaveLength(2);
@@ -211,7 +221,7 @@ test("CLI inspects untrusted files without executing scripts or starting Blender
     const result = cli("render", root, ...args);
     expect(result.success).toBeFalse();
     expect(JSON.parse(result.stderr.toString()).error).not.toContain(
-      "Blender unavailable",
+      "MP4 requires",
     );
   }
 });
@@ -226,6 +236,16 @@ test("latest stable tag is numeric, ignores release candidates and branches", ()
     commit: "a".repeat(40),
   });
   expect(() => latest("")).toThrow();
+});
+
+test("engine pin rejects older releases and moved tags", () => {
+  const pin = { tag: "v5.3.1", commit: "a".repeat(40) };
+  expect(checkRelease(pin, pin)).toBeFalse();
+  expect(checkRelease(pin, { ...pin, tag: "v5.3.10" })).toBeTrue();
+  expect(() => checkRelease(pin, { ...pin, tag: "v5.2.9" })).toThrow("older");
+  expect(() => checkRelease(pin, { ...pin, commit: "b".repeat(40) })).toThrow(
+    "moved",
+  );
 });
 
 test("one package owns the production and rejects native documents and backups", () => {
@@ -262,7 +282,7 @@ test("folder imports keep texture paths relative and reject incomplete sources",
 test("add can supply a missing asset before the full graph is valid", () => {
   put("scenes/studio/scene.json", {
     id: "studio",
-    script: "setup.py",
+    script: "setup.ts",
     uses: ["asset:chair"],
   });
   const file = join(dir, "chair.glb");
@@ -282,21 +302,21 @@ test("add can supply a missing asset before the full graph is valid", () => {
 
 test("shot variations copy direction but reuse the set and all shared dependencies", () => {
   put("shots/turn/notes/beat.md", "A local note");
-  put("assets/desk/asset.json", { id: "desk", source: "build.py" });
-  put("assets/desk/build.py", "pass");
+  put("assets/desk/asset.json", { id: "desk", source: "build.ts" });
+  put("assets/desk/build.ts", "export default {}");
   put("shots/turn/shot.json", {
     id: "turn",
     type: "video",
     start: 1,
     end: 48,
     scene: "scene:studio",
-    script: "animate.py",
+    script: "animate.ts",
     uses: ["asset:desk"],
     params: { speed: 2 },
   });
   const lib = loadProject(root);
   add(lib, "shot", "alternate", { from: "turn" });
-  put("shots/alternate/animate.py", "pass");
+  put("shots/alternate/animate.ts", "export default {}");
   const after = loadProject(root);
   expect(after.get("shot:alternate").data).toMatchObject({
     scene: "scene:studio",
@@ -314,7 +334,14 @@ test("shot variations copy direction but reuse the set and all shared dependenci
 test("prune respects ownership, locks, links, shot filters and custom outputs", () => {
   const out = join(dir, "shared");
   const prune = (...args: string[]) => {
-    const p = Bun.spawnSync([process.execPath, "src/cli.ts", "prune", root, "--json", ...args]);
+    const p = Bun.spawnSync([
+      process.execPath,
+      "src/cli.ts",
+      "prune",
+      root,
+      "--json",
+      ...args,
+    ]);
     if (!p.success) throw new Error(p.stderr.toString());
     return JSON.parse(p.stdout.toString());
   };
@@ -359,16 +386,22 @@ test("a renderer and prune share one lock and one ownership check", () => {
   expect(prune(project, { out }).skipped[0]?.reason).toBe("locked");
   expect(() => openWorkspace(out, project, video)).toThrow("locked");
   first.close(false);
-  expect(() => openWorkspace(out, "foreign", video)).toThrow("different project");
+  expect(() => openWorkspace(out, "foreign", video)).toThrow(
+    "different project",
+  );
   expect(existsSync(frame)).toBeTrue();
-  const link = join(first.dir, "worker.py");
+  const link = join(first.dir, "native.json");
   symlinkSync(join(root, "project.json"), link);
-  expect(() => openWorkspace(out, project, video)).toThrow("unexpected contents");
+  expect(() => openWorkspace(out, project, video)).toThrow(
+    "unexpected contents",
+  );
   expect(loadProject(root).root).toBe(project);
   rmSync(link);
   const extra = join(first.dir, "0000003.png");
   writeFileSync(extra, "outside range");
-  expect(() => openWorkspace(out, project, video)).toThrow("outside render range");
+  expect(() => openWorkspace(out, project, video)).toThrow(
+    "outside render range",
+  );
   expect(existsSync(extra)).toBeTrue();
   rmSync(extra);
   openWorkspace(out, project, video).close(true);
@@ -402,28 +435,30 @@ test("legacy cleanup refuses a redirected default directory even in preview", ()
 test("odd project defaults reject video creation without leaving an invalid shot", () => {
   rmSync(join(root, "shots/turn"), { recursive: true });
   for (const defaults of [{ width: 121 }, { height: 123 }]) {
-    put("project.json", { version: 1, name: "Stills", defaults });
+    put("project.json", { version: 2, name: "Stills", defaults });
     const lib = loadProject(root);
-    expect(() => add(lib, "shot", "pan", { scene: "studio", video: true }))
-      .toThrow("even width and height");
+    expect(() =>
+      add(lib, "shot", "pan", { scene: "studio", video: true }),
+    ).toThrow("even width and height");
     expect(existsSync(join(root, "shots/pan"))).toBeFalse();
     expect(loadProject(root).get("shot:poster").kind).toBe("shot");
   }
 });
 
 test("line separators cannot hide traversal to another resource", () => {
-  put("scripts/other/target.py", "pass");
+  put("scripts/other/target.ts", "export default {}");
   for (const separator of ["\n", "\r", "\u2028", "\u2029"]) {
     put("scripts/a/script.json", {
       id: "a",
-      source: `nested${separator}/../../other/target.py`,
+      source: `nested${separator}/../../other/target.ts`,
     });
     expect(() => loadProject(root)).toThrow("relative file path");
   }
 });
 
 test("CRLF guide sections keep their subsections and stop at the next topic", () => {
-  const guide = "# Guide\r\nIntro\r\n## Shots\r\n### Angles\r\nPan\r\n## Other\r\nEnd";
+  const guide =
+    "# Guide\r\nIntro\r\n## Shots\r\n### Angles\r\nPan\r\n## Other\r\nEnd";
   expect(guideSections(guide, ["# Guide", "## Shots"])).toEqual([
     "# Guide\nIntro",
     "## Shots\n### Angles\nPan",
@@ -431,11 +466,15 @@ test("CRLF guide sections keep their subsections and stop at the next topic", ()
 });
 
 test("skills lists readable lessons without a project or render tools", () => {
-  const command = [process.execPath, join(import.meta.dir, "../src/cli.ts"), "skills"];
+  const command = [
+    process.execPath,
+    join(import.meta.dir, "../src/cli.ts"),
+    "skills",
+  ];
   const cli = (...args: string[]) =>
     Bun.spawnSync([...command, ...args], {
       cwd: dir,
-      env: { ...process.env, ASD3D_BLENDER: "/missing", ASD3D_FFMPEG: "/missing" },
+      env: { ...process.env, ASD3D_FFMPEG: "/missing" },
     });
   function read(...args: string[]) {
     const result = cli(...args);
@@ -444,13 +483,18 @@ test("skills lists readable lessons without a project or render tools", () => {
   }
 
   const index = read();
-  const { topics }: { topics: { id: string; summary: string }[] } =
-    JSON.parse(read("--json"));
+  const { topics }: { topics: { id: string; summary: string }[] } = JSON.parse(
+    read("--json"),
+  );
   const examples: Record<string, string> = {
     start: "asd3d init Film.asd3d",
     project: "## How references work",
-    assets: 'asset("lamp")',
-    scenes: "scene.camera = bpy.context.object",
+    assets: 'model: "lamp"',
+    scenes: "export default scene(",
+    api: "## Node reference",
+    native: "## Native operations",
+    physics: "## Physics and volumes",
+    baking: "## Baking and reuse",
     shots: "### Make another angle",
     render: "## CLI results and errors",
     resume: "### Clearing cached frames",
@@ -467,10 +511,128 @@ test("skills lists readable lessons without a project or render tools", () => {
     expect(read(id)).toContain(lesson.content);
     expect(lesson.content).toContain(examples[id]!);
   }
-  expect(read("scenes")).toContain("import bpy");
+  expect(read("scenes")).toContain("camera:");
   for (const args of [["unknown"], ["start", "extra"], ["--all"]]) {
     const result = cli(...args, "--json");
     expect(result.success).toBeFalse();
     expect(JSON.parse(result.stderr.toString()).error).toContain("skills");
   }
+});
+
+test("format 2 rejects obsolete manifests, code entries and imported scripts", () => {
+  const file = join(dir, "bad.py");
+  writeFileSync(file, "");
+  for (const kind of ["asset", "script"] as const) {
+    expect(() => add(loadProject(root), kind, "bad", { file })).toThrow(
+      "Only TypeScript code",
+    );
+    expect(existsSync(join(root, kind + "s", "bad"))).toBeFalse();
+  }
+  put("scenes/studio/scene.json", { id: "studio", script: "setup.py" });
+  expect(() => loadProject(root)).toThrow(".ts");
+  put("scenes/studio/scene.json", { id: "studio", script: "setup.ts" });
+  put("project.json", { name: "Old", version: 1 });
+  expect(() => loadProject(root)).toThrow("version");
+  put("project.json", { name: "Old", version: 2, blender: "5.3.1" });
+  expect(() => loadProject(root)).toThrow("blender");
+  put("unused.PYC", "");
+  expect(() => loadProject(root)).toThrow("Only TypeScript code");
+});
+
+test("generated and sample projects expose the same typed API and type-check independently", async () => {
+  const api = await Bun.file("runtime/asd3d.ts").text();
+  for (const project of [
+    root,
+    "examples/Studio.asd3d",
+    "examples/Fluids.asd3d",
+    "examples/Gallery.asd3d",
+  ]) {
+    expect(await Bun.file(join(project, "asd3d.ts")).text()).toBe(api);
+    const p = Bun.spawnSync([
+      process.execPath,
+      "--bun",
+      "run",
+      "tsc",
+      "--project",
+      project,
+    ]);
+    if (!p.success) throw Error(p.stdout.toString() + p.stderr.toString());
+  }
+}, 30000);
+
+async function posterFrame(frame = 1) {
+  const lib = loadProject(root);
+  const poster = lib.get("shot:poster");
+  if (poster.kind !== "shot") throw Error("Missing poster");
+  const evaluate = await loadEntries(plan(lib, poster.data, { frame }));
+  return (await evaluate(frame)).ctx;
+}
+
+test("overriding a still frame keeps a one-frame timeline", async () => {
+  expect(await posterFrame(12)).toMatchObject({
+    start: 12,
+    end: 12,
+    frame: 12,
+    seconds: 0,
+    t: 0,
+  });
+});
+
+test("simulation batching and replay follow nested modifier and constraint targets", async () => {
+  const ctx = await posterFrame();
+  const scene = (x: number): Nodes => ({
+    cached: {
+      box: 1,
+      cache: true,
+      modifiers: {
+        cut: { type: "BOOLEAN", object: ref('data.objects["tool"]') },
+      },
+    },
+    tool: {
+      sphere: 1,
+      constraints: {
+        follow: {
+          type: "COPY_LOCATION",
+          target: ref('data.objects["rig.tip"]'),
+        },
+      },
+    },
+    rig: { at: [x, 0, 0], group: { tip: { box: 1 } } },
+  });
+  const record = (nodes: Nodes) =>
+    recordFrame(dir, nodes, ctx, () => {
+      throw Error("Unexpected fluid");
+    });
+  const original = record(scene(1));
+  original.save();
+  const moved = scene(2);
+  expect(record(moved).nativeKey).not.toBe(original.nativeKey);
+  expect(() => cachedFrame(dir, moved, ctx)).toThrow("Stale simulation bake");
+  const reframed: Nodes = { ...scene(1), eye: { camera: [3, 4, 5] } };
+  expect(record(reframed).nativeKey).toBe(original.nativeKey);
+  expect(() => cachedFrame(dir, reframed, ctx)).not.toThrow();
+});
+
+test("OBJ corner UVs retain the authored bottom-left origin", async () => {
+  put(
+    "assets/tri/tri.obj",
+    [
+      "v 0 0 0",
+      "v 1 0 0",
+      "v 0 1 0",
+      "vt 0 0",
+      "vt 1 0.25",
+      "vt 0 1",
+      "f 1/1 2/2 3/3",
+    ].join("\n"),
+  );
+  const ctx = await posterFrame();
+  const { bytes } = await compiler()(
+    { tri: { model: "tri" }, eye: { camera: [0, 0, 3] } },
+    { ...ctx, asset: () => join(root, "assets/tri/tri.obj") },
+  );
+  // Three positions and three corner normals precede the UV pairs.
+  expect([...new Float32Array(await bytes.arrayBuffer(), 18 * 4, 6)]).toEqual([
+    0, 0, 1, 0.25, 0, 1,
+  ]);
 });

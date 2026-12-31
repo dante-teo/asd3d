@@ -1,85 +1,34 @@
 import {
   mkdirSync,
-  readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { openWorkspace, outputPath } from "./cache.ts";
-import worker from "../runtime/worker.py" with { type: "text" };
-import { engine, ffmpeg, run } from "./engine.ts";
-import { type Library, source } from "./project.ts";
-import { settingsFor, type Shot } from "./schema.ts";
+import { loadBakes } from "./bakes.ts";
+import { framePath, openWorkspace, outputPath } from "./cache.ts";
+import { version } from "../package.json";
+import { engine, ffmpeg, run, standalone } from "./engine.ts";
+import type { Library } from "./project.ts";
+import type { Shot } from "./schema.ts";
+import { plan, runJob, type Job, type Options } from "./jobs.ts";
 
-export interface Options {
-  out?: string;
-  frame?: number;
-  scale?: number;
-  samples?: number;
-  device?: "auto" | "cpu" | "metal";
-  resume?: boolean;
-  keepFrames?: boolean;
-  verbose?: boolean;
-  json?: boolean;
-}
-
-export function plan(lib: Library, shot: Shot, opts: Options) {
-  const scene = lib.get(shot.scene);
-  if (scene.kind !== "scene") throw new Error("Invalid scene reference");
-  const ref = "shot:" + shot.id;
-  const scripts = [source(scene), source(lib.get(ref))].filter(Boolean);
-  const paths = Object.fromEntries(
-    lib.closure(ref).map((key) => [key, source(lib.get(key))]),
-  );
-  const video = shot.type === "video" && opts.frame === undefined;
-  const settings = settingsFor(lib.project, shot);
-  if (opts.device) settings.device = opts.device;
-  if (opts.samples) settings.samples = opts.samples;
-  if (opts.scale) {
-    const step = shot.type === "video" ? 2 : 1;
-    const scale = opts.scale / 100;
-    const scaled = (n: number) =>
-      Math.max(4, Math.round((n * scale) / step) * step);
-    settings.width = scaled(settings.width);
-    settings.height = scaled(settings.height);
-  }
-  const start =
-    opts.frame ?? (shot.type === "video" ? shot.start : (shot.frame ?? 1));
-  const end = video ? shot.end : start;
-  if (shot.type === "video" && (start < shot.start || start > shot.end))
-    throw new Error(
-      `${ref}: frame must be between ${shot.start} and ${shot.end}`,
-    );
-  const format =
-    opts.frame === undefined && shot.type === "image"
-      ? (shot.format ?? "png")
-      : "png";
-  const suffix =
-    opts.frame === undefined ? "" : "." + String(opts.frame).padStart(7, "0");
-  const filename = shot.id + suffix + "." + (video ? "mp4" : format);
-  return {
-    root: lib.root,
-    shot,
-    scripts,
-    paths,
-    settings,
-    start,
-    end,
-    format,
-    video,
-    filename,
-  };
-}
-
-type Job = ReturnType<typeof plan>;
-
-// Python can read arbitrary project files. Conservatively invalidate all video
+// Project code can read arbitrary project files. Conservatively invalidate all video
 // frames on any source change, even a change outside the declared graph.
 async function fingerprint(lib: Library) {
-  const hash = new Bun.CryptoHasher("sha256").update(worker);
+  const hash = new Bun.CryptoHasher("sha256").update(version);
+  const runtime = import.meta.path.endsWith("/src/render.ts")
+    ? [
+        ...readdirSync(import.meta.dir, { recursive: true, encoding: "utf8" })
+          .filter((file) => file.endsWith(".ts"))
+          .sort(),
+        "../runtime/asd3d.ts",
+        "../bun.lock",
+      ].map((file) => join(import.meta.dir, file))
+    : [standalone ? process.execPath : import.meta.path];
+  for (const file of runtime)
+    for await (const data of Bun.file(file).stream()) hash.update(data);
   for (const file of lib.entries) {
     const item = Bun.file(join(lib.root, file));
     hash.update(JSON.stringify([file, item.size]));
@@ -129,15 +78,16 @@ function encode(job: Job, encoder: string, work: string) {
 export async function render(lib: Library, shots: Shot[], opts: Options) {
   const jobs = shots.map((shot) => plan(lib, shot, opts));
   const dest = outputPath(lib.root, opts.out);
-  const blender = engine(lib.project.blender);
+  const renderer = engine();
   const encoder = jobs.some((job) => job.video) ? ffmpeg() : undefined;
   const digest = encoder ? await fingerprint(lib) : undefined;
   mkdirSync(dest, { recursive: true });
   const out = realpathSync(dest);
   const results = [];
   for (const job of jobs) {
+    const caches = await loadBakes(lib, job, opts, renderer.commit);
     const hash = new Bun.CryptoHasher("sha256")
-      .update(JSON.stringify({ digest, job, blender }))
+      .update(JSON.stringify({ digest, job, renderer, caches }))
       .digest("hex")
       .slice(0, 20);
     const { dir: work, close } = openWorkspace(
@@ -148,37 +98,14 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
         : undefined,
     );
     const target = join(out, job.filename);
-    const frame = (n: number) =>
-      join(work, String(n).padStart(7, "0") + "." + job.format);
+    const frame = (n: number) => framePath(work, n, job.format);
     let success = false;
     try {
-      const jobFile = join(work, "job.json");
-      const bridge = join(work, "worker.py");
-      writeFileSync(
-        jobFile,
-        JSON.stringify({ ...job, work, resume: job.video && !!opts.resume }),
-      );
-      writeFileSync(bridge, worker);
-      rmSync(join(work, "done.json"), { force: true });
-      await run(
-        [
-          blender.executable,
-          "--background",
-          "--factory-startup",
-          "--disable-autoexec",
-          "--python-exit-code",
-          "1",
-          "--python",
-          bridge,
-          "--",
-          jobFile,
-        ],
-        lib.root,
-        !!opts.verbose,
-        !!opts.json,
-      );
-      const metadata = JSON.parse(
-        readFileSync(join(work, "done.json"), "utf8"),
+      const metadata = await runJob(
+        { ...job, ...caches },
+        work,
+        renderer,
+        opts,
       );
       for (let i = job.start; i <= job.end; i++)
         if (!statSync(frame(i)).size) throw new Error("Empty frame " + i);

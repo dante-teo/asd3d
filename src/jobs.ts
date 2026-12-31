@@ -1,0 +1,165 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { frameNumber } from "./cache.ts";
+import { join } from "node:path";
+import { type Library, source } from "./project.ts";
+import { settingsFor, type Shot } from "./schema.ts";
+import { type engine, run, standalone } from "./engine.ts";
+import type { BakePass } from "../runtime/asd3d.ts";
+import type { Atlas, LightingPass, LightCache } from "./lighting.ts";
+export interface Options {
+  out?: string;
+  frame?: number;
+  scale?: number;
+  samples?: number;
+  engine?: "cycles" | "eevee";
+  device?: "auto" | "cpu" | "metal";
+  resume?: boolean;
+  keepFrames?: boolean;
+  baked?: boolean;
+  bakes?: string;
+  simCache?: boolean;
+  verbose?: boolean;
+  json?: boolean;
+}
+
+export function plan(
+  lib: Library,
+  shot: Shot,
+  opts: Options,
+  sceneOnly = false,
+) {
+  const scene = lib.get(shot.scene);
+  if (scene.kind !== "scene") throw new Error("Invalid scene reference");
+  const ref = "shot:" + shot.id;
+  const scripts = [
+    source(scene),
+    sceneOnly ? undefined : source(lib.get(ref)),
+  ].filter(Boolean);
+  const paths = Object.fromEntries(
+    lib
+      .closure(sceneOnly ? shot.scene : ref)
+      .map((key) => [key, source(lib.get(key))]),
+  );
+  const video = shot.type === "video" && opts.frame === undefined;
+  const settings = settingsFor(lib.project, shot);
+  if (opts.engine) settings.engine = opts.engine;
+  if (opts.device) settings.device = opts.device;
+  if (settings.engine === "eevee" && settings.device === "cpu")
+    throw new Error("EEVEE requires Metal. Choose --device auto or metal.");
+  if (opts.samples) settings.samples = opts.samples;
+  if (opts.scale) {
+    const step = shot.type === "video" ? 2 : 1;
+    const scale = opts.scale / 100;
+    const scaled = (n: number) =>
+      Math.max(4, Math.round((n * scale) / step) * step);
+    settings.width = scaled(settings.width);
+    settings.height = scaled(settings.height);
+  }
+  const start =
+    opts.frame ?? (shot.type === "video" ? shot.start : (shot.frame ?? 1));
+  const end = video ? shot.end : start;
+  if (shot.type === "video" && (start < shot.start || start > shot.end))
+    throw new Error(
+      `${ref}: frame must be between ${shot.start} and ${shot.end}`,
+    );
+  const format =
+    opts.frame === undefined && shot.type === "image"
+      ? (shot.format ?? "png")
+      : "png";
+  const suffix = opts.frame === undefined ? "" : "." + frameNumber(opts.frame);
+  const filename = shot.id + suffix + "." + (video ? "mp4" : format);
+  return {
+    root: lib.root,
+    shot,
+    scripts,
+    paths,
+    settings,
+    start,
+    end,
+    format,
+    video,
+    filename,
+  };
+}
+
+export type Job = ReturnType<typeof plan>;
+
+export type BakeRequest =
+  | { kind: "simulation" }
+  | { kind: "lighting"; size: number; pass: LightingPass }
+  | {
+      kind: "texture";
+      object: string;
+      pass: BakePass;
+      size: number;
+      from?: string;
+    };
+export type CacheSelection = { lighting?: LightCache; simulation?: string };
+
+export type JobInputs = Job & CacheSelection & { bake?: BakeRequest };
+type Renderer = ReturnType<typeof engine>;
+export type Work = JobInputs & {
+  work: string;
+  device: "cpu" | "metal";
+  renderer: Renderer;
+  resume: boolean;
+  verbose?: boolean;
+};
+
+export function selectDevice(
+  job: JobInputs,
+  available: Work["device"],
+): Work["device"] {
+  if (job.bake?.kind === "simulation") return "cpu";
+  const { device, engine } = job.settings;
+  const selected = device === "auto" ? available : device;
+  if (engine === "eevee" && selected !== "metal")
+    throw Error("EEVEE needs a Metal graphics device. No device is available.");
+  if (selected === "metal" && available !== "metal")
+    throw Error("Metal unavailable");
+  return selected;
+}
+
+function workerCommand(file: string) {
+  const cli = standalone
+    ? [process.execPath]
+    : [
+        process.execPath,
+        import.meta.path.endsWith("/src/jobs.ts")
+          ? join(import.meta.dir, "cli.ts")
+          : import.meta.path,
+      ];
+  return [...cli, "--worker", file];
+}
+
+// Both renders and bakes run trusted code in an isolated process. Only the
+// transient protocol files belong here. Callers own frames and cache publication.
+export async function runJob(
+  job: JobInputs,
+  work: string,
+  renderer: Renderer,
+  opts: Options,
+) {
+  const input = join(work, "job.json"),
+    done = join(work, "done.json");
+  const request: Work = {
+    ...job,
+    work,
+    renderer,
+    device: selectDevice(job, renderer.device),
+    verbose: opts.verbose,
+    resume: job.video && !!opts.resume,
+  };
+  try {
+    rmSync(done, { force: true });
+    writeFileSync(input, JSON.stringify(request));
+    await run(workerCommand(input), job.root, !!opts.verbose, !!opts.json);
+    return JSON.parse(readFileSync(done, "utf8")) as { atlas?: Atlas } & Record<
+      string,
+      unknown
+    >;
+  } finally {
+    rmSync(input, { force: true });
+    rmSync(done, { force: true });
+  }
+}

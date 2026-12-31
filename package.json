@@ -1,6 +1,6 @@
 {
   "name": "asd3d",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "private": true,
   "packageManager": "bun@1.5.0",
   "type": "module",
@@ -12,18 +12,24 @@
   },
   "scripts": {
     "check": "bun --bun run tsc --noEmit",
-    "test": "bun test ./tests/project.test.ts",
+    "test": "bun test ./tests/project.test.ts ./tests/api.test.ts",
     "build": "bun build --target=bun --minify src/cli.ts --outfile dist/asd3d",
-    "engine": "bun engine/manage.ts",
+    "engine": "bun engine/native/build.ts",
     "finder": "bash platform/macos/register.sh",
-    "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts",
+    "test:metal": "ASD3D_REQUIRE_METAL=1 bun run test:render",
+    "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts ./tests/physics.test.ts",
     "compile": "bun build --compile --minify src/cli.ts --outfile dist/asd3d-standalone"
   },
   "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0",
+    "three": "^0.188.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
+    "@types/pngjs": "^6.0.5",
+    "@types/three": "^0.188.0",
     "typescript": "^6.0.3"
   }
 }

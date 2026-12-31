@@ -1,0 +1,767 @@
+import { readFileSync } from "node:fs";
+import { join, extname } from "node:path";
+import { materialLibrary, type Surface, hasMaps } from "./materials.ts";
+import { wire, type Command, type Program } from "./native.ts";
+import {
+  BufferGeometry,
+  CatmullRomCurve3,
+  Color,
+  Euler,
+  InstancedMesh,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  SkinnedMesh,
+  TorusGeometry,
+  TubeGeometry,
+  Vector3,
+} from "three";
+import { FontLoader } from "three/addons/loaders/FontLoader.js";
+import { TextGeometry } from "three/addons/geometries/TextGeometry.js";
+import {
+  ref,
+  type Color as Tint,
+  type Fields,
+  type Dynamics,
+  type Modifier,
+  type Frame,
+  type Material,
+  type Grid,
+  type Volume,
+  type Node,
+  type Nodes,
+  type Vec,
+} from "../runtime/asd3d.ts";
+import { fluidLibrary } from "./fluids.ts";
+import { objectPath } from "./rna.ts";
+import { hasSimulationModifier, type CachedFrame } from "./simcache.ts";
+import { addBounce, restoreLighting, type LightCache } from "./lighting.ts";
+import { modelLibrary } from "./models.ts";
+
+const rad = Math.PI / 180;
+const vector = (v: Vec) => new Vector3(...v);
+const rgb = (c: Tint = "#ffffff") =>
+  Array.isArray(c) ? c : new Color(c).toArray();
+const pair = (s: number | [number, number]): [number, number] =>
+  typeof s === "number" ? [s, s] : s;
+const triple = (s: number | Vec): Vec =>
+  typeof s === "number" ? [s, s, s] : s;
+function basis(from: Vector3, to: Vector3) {
+  const forward = to.sub(from);
+  if (forward.lengthSq() === 0)
+    throw new Error("Position and target must differ");
+  forward.normalize();
+  const up =
+    Math.abs(forward.z) > 0.99999 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
+  const right = forward.clone().cross(up).normalize();
+  return { forward, right, up: right.clone().cross(forward) };
+}
+
+function geometry(n: Node, ctx: Frame): BufferGeometry {
+  if ("torus" in n) return new TorusGeometry(...n.torus, 32, 96);
+  if ("tube" in n)
+    return new TubeGeometry(
+      new CatmullRomCurve3(n.tube.map(vector), n.closed),
+      n.tube.length * 12,
+      n.radius,
+      16,
+      n.closed,
+    );
+  if ("text" in n && n.font) {
+    const font = new FontLoader().parse(
+      JSON.parse(readFileSync(ctx.asset(n.font), "utf8")),
+    );
+    const text = new TextGeometry(n.text, {
+      font,
+      size: n.size ?? 1,
+      depth: n.depth ?? 0.05,
+      curveSegments: 6,
+    });
+    if (n.align && n.align !== "LEFT") {
+      text.computeBoundingBox();
+      const { min, max } = text.boundingBox!;
+      text.translate(
+        n.align === "CENTER" ? -(min.x + max.x) * 0.5 : -max.x,
+        0,
+        0,
+      );
+    }
+    return text;
+  }
+  throw new Error("Unsupported geometry");
+}
+
+function aim(from: Vec, target: Vec = [0, 0, 0]): Vec {
+  const eye = vector(from),
+    to = vector(target);
+  const { up } = basis(eye, to.clone());
+  const angles = new Euler().setFromRotationMatrix(
+    new Matrix4().lookAt(eye, to, up),
+    "ZYX",
+  );
+  return [angles.x, angles.y, angles.z];
+}
+
+// The scripts see the shot settings. Reapply the same output contract after
+// native callbacks so a script cannot accidentally change the encoded format.
+export function renderSettings({
+  engine,
+  width,
+  height,
+  fps,
+}: Pick<Frame, "engine" | "width" | "height" | "fps">) {
+  return {
+    engine: engine === "eevee" ? "BLENDER_EEVEE" : "CYCLES",
+    resolution_x: width,
+    resolution_y: height,
+    resolution_percentage: 100,
+    fps,
+    fps_base: 1,
+  };
+}
+export function sampleCommand(
+  engine: Frame["engine"],
+  samples: number,
+): Command {
+  return engine === "eevee"
+    ? { set: "scene.eevee", args: { taa_render_samples: samples } }
+    : { set: "scene.cycles", args: { samples } };
+}
+
+export function compiler() {
+  const model = modelLibrary();
+  const fluid = fluidLibrary();
+  const compile = async (
+    nodes: Nodes,
+    ctx: Frame,
+    pinned?: string,
+    folder = ".",
+    options: {
+      device?: "cpu" | "metal";
+      lighting?: LightCache;
+      cache?: CachedFrame;
+    } = {},
+  ) => {
+    const commands: Command[] = [
+      { op: "object.select_all", args: { action: "SELECT" } },
+      { op: "object.delete" },
+      {
+        set: "scene.render",
+        args: {
+          ...renderSettings(ctx),
+          compositor_device: "CPU",
+          compositor_denoise_device: "CPU",
+        },
+      },
+      {
+        set: "scene",
+        args: {
+          frame_end: ctx.end,
+          frame_start: ctx.start,
+          frame_current: ctx.frame,
+        },
+      },
+      sampleCommand(ctx.engine, ctx.samples),
+      ...(ctx.engine === "cycles"
+        ? [
+            {
+              set: "scene.cycles",
+              args: {
+                use_denoising: ctx.task === "render" && ctx.samples >= 4,
+                device: options.device === "metal" ? "GPU" : "CPU",
+              },
+            },
+          ]
+        : []),
+      { set: "scene.view_settings", args: { view_transform: "Standard" } },
+    ];
+    const programs: Program[] = [];
+    const bounce = options.lighting
+      ? restoreLighting(options.lighting, commands)
+      : undefined;
+    const parts: Record<string, string[]> = Object.create(null);
+    const cameras = new Map<string, { name: string; active?: boolean }>();
+    const chunks: BlobPart[] = [];
+    let offset = 0,
+      serial = 0;
+    const alias = () => "native" + ++serial;
+    const meshFile = join(folder, "scene.bin");
+    const set = (set: string, args: Fields) => commands.push({ set, args });
+    function call(call: string, args: Fields, as = alias()) {
+      commands.push({ call, args, as });
+      return as;
+    }
+    function object(name: string, data: string | null) {
+      const ob = call("data.objects.new", {
+        name,
+        object_data: data ? ref(data) : null,
+      });
+      call("scene.collection.objects.link", { object: ref(ob) });
+      return ob;
+    }
+    const { material, attach, image } = materialLibrary(
+      commands,
+      alias,
+      folder,
+      ctx,
+    );
+    function points(
+      name: string,
+      positions: Float32Array,
+      radii: Float32Array,
+      mat?: Material,
+    ) {
+      if (
+        !positions.every(Number.isFinite) ||
+        !radii.every((r) => Number.isFinite(r) && r > 0)
+      )
+        throw Error(name + ": invalid point data");
+      const ob = alias();
+      commands.push({
+        points: radii.length,
+        name,
+        as: ob,
+        file: meshFile,
+        offset,
+      });
+      chunks.push(
+        positions as Float32Array<ArrayBuffer>,
+        radii as Float32Array<ArrayBuffer>,
+      );
+      offset += positions.byteLength + radii.byteLength;
+      attach(ob, material(mat));
+      return ob;
+    }
+    function volume(
+      name: string,
+      grid: Grid | string,
+      settings: Pick<Volume, "color" | "density" | "temperature">,
+    ) {
+      let filepath: string;
+      if (typeof grid === "string") filepath = ctx.asset(grid);
+      else {
+        const { resolution, size, density, temperature } = grid;
+        const channels = temperature ? { density, temperature } : { density };
+        filepath = meshFile + "." + offset + ".vdb";
+        commands.push({
+          volume: Object.keys(channels),
+          file: meshFile,
+          offset,
+          resolution: triple(resolution),
+          size: triple(size),
+        });
+        for (const a of Object.values(channels)) {
+          chunks.push(a as Float32Array<ArrayBuffer>);
+          offset += a.byteLength;
+        }
+      }
+      const data = call("data.volumes.new", { name });
+      set(data, { filepath });
+      const ob = object(name, data);
+      const mat = call("data.materials.new", { name: name + " Volume" });
+      const tree = mat + ".node_tree";
+      call(tree + ".nodes.remove", {
+        node: ref(tree + '.nodes["Principled BSDF"]'),
+      });
+      const shader = call(tree + ".nodes.new", {
+        type: "ShaderNodeVolumePrincipled",
+      });
+      const temp =
+        settings.temperature ??
+        (typeof grid !== "string" && grid.temperature ? 2700 : 0);
+      set(shader, {
+        'inputs["Color"].default_value': [
+          ...rgb(settings.color ?? "#b9bdc6"),
+          1,
+        ],
+        'inputs["Density"].default_value': settings.density ?? 6,
+        'inputs["Temperature"].default_value': temp,
+        'inputs["Blackbody Intensity"].default_value': temp ? 1 : 0,
+        'inputs["Blackbody Tint"].default_value': [9, 5, 2, 1],
+      });
+      call(tree + ".links.new", {
+        input: ref(tree + '.nodes["Material Output"].inputs["Volume"]'),
+        output: ref(shader + '.outputs["Volume"]'),
+      });
+      call(data + ".materials.append", { material: ref(mat) });
+      return ob;
+    }
+    function polygons(name: string, n: Extract<Node, { mesh: Vec[] }>) {
+      const { mesh, faces = [], edges = [], uv, cornerUV } = n;
+      const mat = material(n.material);
+      if (hasMaps(mat) && !uv && !cornerUV)
+        throw Error(name + ": textured geometry requires UVs");
+      const start = offset;
+      function append(data: Float32Array | Uint32Array) {
+        chunks.push(data as BlobPart);
+        offset += data.byteLength;
+      }
+      const corners = faces.reduce((sum, face) => sum + face.length, 0);
+      const indices = new Uint32Array(corners),
+        starts = new Uint32Array(faces.length + 1);
+      let cursor = 0;
+      for (const [i, face] of faces.entries()) {
+        indices.set(face, cursor);
+        starts[i + 1] = cursor += face.length;
+      }
+      append(new Float32Array(mesh.flat()));
+      append(new Uint32Array(edges.flat()));
+      append(starts);
+      append(indices);
+      if (cornerUV) append(new Float32Array(cornerUV.flat()));
+      else if (uv) {
+        const coords = new Float32Array(2 * corners);
+        for (let i = 0; i < corners; i++) coords.set(uv[indices[i]!]!, 2 * i);
+        append(coords);
+      }
+      const ob = alias();
+      commands.push({
+        mesh: true,
+        name,
+        as: ob,
+        file: meshFile,
+        offset: start,
+        vertices: mesh.length,
+        faces: faces.length,
+        edges: edges.length,
+        corners,
+        uv: !!(cornerUV || uv),
+        smooth: n.smooth ?? false,
+      });
+      attach(ob, mat);
+      return ob;
+    }
+    function mesh(
+      name: string,
+      g: BufferGeometry,
+      m: Surface,
+      obj?: Mesh,
+      matrix = new Matrix4(),
+      flipV = false,
+    ) {
+      const pos = g.getAttribute("position");
+      if (!pos) throw Error(name + ": missing positions");
+      if (!g.hasAttribute("normal")) g.computeVertexNormals();
+      const normals = g.getAttribute("normal"),
+        uv = g.getAttribute("uv");
+      if (hasMaps(m) && !uv)
+        throw Error(name + ": textured geometry requires UVs");
+      const nv = pos.count,
+        nc = g.index?.count ?? nv;
+      if (!nv || !nc || nc % 3) throw Error(name + ": expected triangles");
+      const data = new Float32Array(nv * 8);
+      const normalMatrix = new Matrix3().getNormalMatrix(matrix);
+      const v = new Vector3();
+      for (let i = 0; i < nv; i++) {
+        if (obj) obj.getVertexPosition(i, v);
+        else v.fromBufferAttribute(pos, i);
+        v.applyMatrix4(matrix).toArray(data, 3 * i);
+        if (obj) obj.getVertexAttribute("normal", i, v);
+        else v.fromBufferAttribute(normals, i);
+        v.applyNormalMatrix(normalMatrix).toArray(data, 3 * nv + 3 * i);
+        if (uv) {
+          data[6 * nv + 2 * i] = uv.getX(i);
+          data[6 * nv + 2 * i + 1] = flipV ? 1 - uv.getY(i) : uv.getY(i);
+        }
+      }
+      if (!data.every(Number.isFinite))
+        throw Error(name + ": non-finite mesh data");
+      const indices = new Uint32Array(nc);
+      for (let i = 0; i < nc; i++) indices[i] = g.index?.getX(i) ?? i;
+      // Three.js splits vertices on shading and UV seams. Native modifiers need
+      // connected topology, so keep per-corner shading separate from positions.
+      const positions = new Float32Array(nv * 3);
+      const remap = new Uint32Array(nv);
+      const unique = new Map<string, number>();
+      for (let i = 0; i < nv; i++) {
+        const x = data[i * 3]!,
+          y = data[i * 3 + 1]!,
+          z = data[i * 3 + 2]!;
+        const key = [x, y, z].map((c) => Math.round(c * 1e7)).join(",");
+        let index = unique.get(key);
+        if (index === undefined) {
+          index = unique.size;
+          unique.set(key, index);
+          positions.set([x, y, z], index * 3);
+        }
+        remap[i] = index;
+      }
+      const corners = new Float32Array(nc * 5);
+      for (let i = 0; i < nc; i++) {
+        const j = indices[i]!;
+        corners.set(data.subarray(3 * nv + 3 * j, 3 * nv + 3 * j + 3), 3 * i);
+        corners.set(
+          data.subarray(6 * nv + 2 * j, 6 * nv + 2 * j + 2),
+          3 * nc + 2 * i,
+        );
+        indices[i] = remap[j]!;
+      }
+      const verts = positions.subarray(0, unique.size * 3);
+      const ob = alias();
+      commands.push({
+        mesh: true,
+        name,
+        as: ob,
+        file: meshFile,
+        offset,
+        vertices: unique.size,
+        corners: nc,
+      });
+      chunks.push(verts, corners, indices);
+      offset += verts.byteLength + corners.byteLength + indices.byteLength;
+      attach(ob, m);
+      return ob;
+    }
+    const later: Array<() => void> = [];
+    function modifiers(ob: string, mods: Record<string, Modifier> = {}) {
+      for (const [name, { type, ...values }] of Object.entries(mods)) {
+        const mod = call(ob + ".modifiers.new", { name, type });
+        set(mod, values);
+      }
+    }
+    let simulate = false;
+    function dynamics(
+      ob: string,
+      n: Dynamics & { modifiers?: Record<string, Modifier> },
+    ) {
+      modifiers(ob, n.modifiers);
+      if (n.cache && !options.cache) simulate = true;
+      if (hasSimulationModifier(n.modifiers)) simulate = true;
+      for (const [name, { type, ...values }] of Object.entries(
+        n.constraints ?? {},
+      )) {
+        const target = call(ob + ".constraints.new", { type });
+        set(target, { name, ...values });
+      }
+      if (options.cache) return;
+      if (n.rigid) {
+        simulate = true;
+        const settings =
+          typeof n.rigid === "string"
+            ? { type: n.rigid.toUpperCase() }
+            : n.rigid;
+        const { type = "ACTIVE", ...rest } = settings;
+        commands.push(
+          { update: true },
+          { op: "object.select_all", args: { action: "DESELECT" } },
+        );
+        call(ob + ".select_set", { state: true });
+        set("layer.objects", { active: ref(ob) });
+        commands.push({ op: "rigidbody.object_add", args: { type } });
+        set(ob + ".rigid_body", rest);
+      }
+      for (const [type, settings] of [
+        ["COLLISION", n.collision],
+        ["CLOTH", n.cloth],
+        ["SOFT_BODY", n.softBody],
+      ] as const) {
+        if (!settings) continue;
+        const m = call(ob + ".modifiers.new", { name: type, type });
+        set(m + ".settings", settings);
+        if (type !== "COLLISION") simulate = true;
+      }
+    }
+    function replay(name: string, mat: Surface) {
+      const lit = bounce?.get(name);
+      const cached = lit ?? options.cache?.meshes.get(name);
+      if (!cached) return;
+      const { vertices, corners, file, matrix } = cached;
+      const ob = alias();
+      commands.push({
+        mesh: true,
+        name,
+        as: ob,
+        offset: 0,
+        file,
+        vertices,
+        corners,
+        dual: !!lit,
+      });
+      attach(ob, lit ? { ...mat, nodes: addBounce(mat.nodes) } : mat);
+      set(ob, { matrix_world: matrix });
+      return ob;
+    }
+    let sky = false;
+    async function visit(list: Nodes, prefix = "", parent?: string) {
+      for (const [key, n] of Object.entries(list)) {
+        const name = prefix + key;
+        let ob: string;
+        if (
+          (bounce?.has(name) || options.cache?.meshes.has(name)) &&
+          replay(name, material("material" in n ? n.material : undefined))
+        )
+          continue;
+        if ("native" in n) {
+          programs.push(n.native);
+          continue;
+        }
+        if ("world" in n) {
+          if (sky) throw Error("Only one world is allowed");
+          sky = true;
+          if (n.transparent) set("scene.render", { film_transparent: true });
+          const id = call("data.worlds.new", { name: "Sky" });
+          set("scene", { world: ref(id) });
+          set(id + '.node_tree.nodes["Background"]', {
+            'inputs["Color"].default_value': [...rgb(n.world), 1],
+            'inputs["Strength"].default_value': n.strength ?? 1,
+          });
+          if (n.environment) {
+            const tree = id + ".node_tree";
+            const texture = call(tree + ".nodes.new", {
+              type: "ShaderNodeTexEnvironment",
+            });
+            set(texture, {
+              image: ref(image(ctx.asset(n.environment), false)),
+            });
+            call(tree + ".links.new", {
+              input: ref(tree + '.nodes["Background"].inputs["Color"]'),
+              output: ref(texture + '.outputs["Color"]'),
+            });
+          }
+          if (n.nodes) wire(commands, id + ".node_tree", n.nodes, alias);
+          continue;
+        }
+        if ("camera" in n) {
+          const data = call("data.cameras.new", { name });
+          ob = object(name, data);
+          const target = n.target ?? [0, 0, 0];
+          set(ob, {
+            location: n.camera,
+            rotation_euler: aim(n.camera, target),
+          });
+          set(
+            data,
+            n.ortho
+              ? {
+                  type: "ORTHO",
+                  ortho_scale: n.ortho * Math.max(1, ctx.width / ctx.height),
+                }
+              : {
+                  sensor_fit: "VERTICAL",
+                  sensor_height: 24,
+                  lens: 12 / Math.tan(((n.fov ?? 40) * rad) / 2),
+                },
+          );
+          if (n.aperture)
+            set(data + ".dof", {
+              use_dof: true,
+              focus_distance:
+                n.focus ?? vector(n.camera).distanceTo(vector(target)),
+              aperture_fstop:
+                0.006 / (Math.tan(((n.fov ?? 40) * rad) / 2) * n.aperture),
+            });
+          cameras.set(name, { name: ob, active: n.active });
+        } else if ("light" in n) {
+          const [w, h] = pair(n.size ?? (n.type === "area" ? 1 : 0));
+          const type = n.type?.toUpperCase() ?? (w ? "AREA" : "POINT");
+          const data = call("data.lights.new", { name, type });
+          ob = object(name, data);
+          set(ob, {
+            location: n.light,
+            ...(type === "POINT"
+              ? {}
+              : { rotation_euler: aim(n.light, n.target) }),
+          });
+          const light: Fields = {
+            energy: n.power ?? (type === "SUN" ? 1 : 100),
+            color: rgb(n.color),
+          };
+          if (type === "AREA")
+            Object.assign(light, { shape: "RECTANGLE", size: w, size_y: h });
+          else if (type === "SUN") light.angle = (n.angle ?? 0.53) * rad;
+          else {
+            light.shadow_soft_size = w;
+            if (type === "SPOT")
+              Object.assign(light, {
+                spot_size: (n.angle ?? 45) * rad,
+                spot_blend: n.blend ?? 0.15,
+              });
+          }
+          set(data, light);
+        } else {
+          if (
+            "text" in n &&
+            (!n.font || extname(ctx.asset(n.font)).toLowerCase() !== ".json")
+          ) {
+            const data = call("data.curves.new", { name, type: "FONT" });
+            ob = object(name, data);
+            set(data, {
+              body: n.text,
+              align_x: n.align ?? "LEFT",
+              size: n.size ?? 1,
+              extrude: (n.depth ?? 0.05) / 2,
+            });
+            if (n.font) {
+              const font = call("data.fonts.load", {
+                filepath: ctx.asset(n.font),
+                check_existing: true,
+              });
+              set(data, { font: ref(font) });
+            }
+            attach(ob, material(n.material));
+            later.push(() => dynamics(ob, n));
+          } else if ("points" in n) {
+            const radii = Array.isArray(n.radius)
+              ? new Float32Array(n.radius)
+              : new Float32Array(n.points.length).fill(n.radius ?? 0.025);
+            ob = points(
+              name,
+              new Float32Array(n.points.flat()),
+              radii,
+              n.material,
+            );
+          } else if ("volume" in n) {
+            ob = volume(name, n.volume, n);
+          } else if ("fluid" in n) {
+            if (ctx.task !== "render") continue;
+            const state = options.cache
+              ? options.cache.fluid(name)
+              : fluid(name, n, ctx.seconds);
+            if (n.fluid === "water") {
+              if (!("surface" in state))
+                throw Error("Expected a water surface");
+              ob = state.surface
+                ? mesh(
+                    name,
+                    state.surface,
+                    material(
+                      n.material ?? {
+                        color: "#a1ddeb",
+                        transmission: 0.8,
+                        ior: 1.333,
+                        roughness: 0.085,
+                      },
+                    ),
+                  )
+                : object(name, null);
+              if (state.particles) {
+                const p = points(
+                  name + ".particles",
+                  state.particles.positions,
+                  state.particles.radii,
+                  n.particleMaterial ?? "#edf9ff",
+                );
+                set(p, { parent: ref(ob) });
+              }
+            } else {
+              if ("surface" in state) throw Error("Expected a gas grid");
+              ob = volume(name, state, n);
+            }
+          } else if ("group" in n) {
+            ob = object(name, null);
+            await visit(n.group, name + ".", ob);
+          } else if ("model" in n) {
+            ob = object(name, null);
+            const { scene: root, flipV } = await model(
+              ctx.asset(n.model),
+              n.clip,
+              n.time ?? ctx.seconds,
+            );
+            let count = 0;
+            root.traverseVisible((obj) => {
+              if (!(obj instanceof Mesh)) return;
+              if (obj instanceof SkinnedMesh) obj.skeleton.update();
+              const world = new Matrix4()
+                .makeRotationX(Math.PI / 2)
+                .multiply(obj.matrixWorld);
+              const mat = material(
+                n.material,
+                Array.isArray(obj.material) ? obj.material[0] : obj.material,
+              );
+              const add = (matrix: Matrix4) => {
+                const sub = name + "-" + ++count;
+                (parts[name] ??= []).push(sub);
+                if (replay(sub, mat)) return;
+                const part = mesh(sub, obj.geometry, mat, obj, matrix, flipV);
+                set(part, { parent: ref(ob) });
+                later.push(() => dynamics(part, n));
+              };
+              if (obj instanceof InstancedMesh) {
+                const instance = new Matrix4();
+                for (let i = 0; i < obj.count; i++) {
+                  obj.getMatrixAt(i, instance);
+                  add(world.clone().multiply(instance));
+                }
+              } else add(world);
+            });
+            if (!count)
+              throw Error(name + ": model contains no triangle meshes");
+          } else if (
+            "box" in n ||
+            "sphere" in n ||
+            "plane" in n ||
+            "cylinder" in n
+          ) {
+            ob = alias();
+            const shape =
+              "box" in n
+                ? { box: triple(n.box) }
+                : "plane" in n
+                  ? { plane: pair(n.plane), grid: n.grid ?? [2, 2] }
+                  : "sphere" in n
+                    ? {
+                        sphere: n.sphere,
+                        segments: n.segments ?? 48,
+                        rings: n.rings ?? 32,
+                      }
+                    : {
+                        cylinder: [
+                          n.cylinder[0],
+                          n.cylinder[1],
+                          n.cylinder[2] ?? n.cylinder[0],
+                        ],
+                        segments: n.segments ?? 64,
+                      };
+            commands.push({ primitive: shape, name, as: ob });
+            attach(ob, material(n.material));
+            if ("box" in n && n.bevel)
+              modifiers(ob, {
+                Bevel: { type: "BEVEL", width: n.bevel, segments: 6 },
+              });
+            later.push(() => dynamics(ob, n));
+          } else {
+            ob =
+              "mesh" in n
+                ? polygons(name, n)
+                : mesh(name, geometry(n, ctx), material(n.material));
+            later.push(() => dynamics(ob, n));
+          }
+          set(ob, {
+            location: n.at ?? [0, 0, 0],
+            rotation_euler: (n.rotate ?? [0, 0, 0]).map((x) => x * rad),
+            scale: triple(n.scale ?? 1),
+          });
+        }
+        if (parent) set(ob, { parent: ref(parent) });
+      }
+    }
+    await visit(nodes);
+    if (!sky) await visit({ sky: { world: [0.3, 0.3, 0.3] } });
+    for (const apply of later) apply();
+    // A baked floor still collides with live rigid bodies and cloth.
+    if (!options.cache)
+      for (const { name, collider } of options.lighting?.atlas.objects ?? []) {
+        if (collider) dynamics(objectPath(name), collider);
+      }
+    if (simulate)
+      programs.push((b) => b.simulate(Math.min(1, ctx.frame), ctx.frame));
+    const active = [...cameras.values()].filter((x) => x.active);
+    const camera = pinned
+      ? cameras.get(pinned)
+      : active.length === 1
+        ? active[0]
+        : cameras.size === 1
+          ? [...cameras.values()][0]
+          : undefined;
+    if (ctx.task === "render" && !camera && !programs.length)
+      throw Error(
+        pinned
+          ? "Missing camera: " + pinned
+          : "Select one camera with active: true or shot.camera",
+      );
+    if (camera) set("scene", { camera: ref(camera.name) });
+    commands.push({ update: true });
+    return { commands, programs, bytes: new Blob(chunks), parts };
+  };
+  return Object.assign(compile, { dispose: fluid.dispose });
+}

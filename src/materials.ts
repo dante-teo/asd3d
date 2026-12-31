@@ -1,0 +1,291 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+import {
+  Color,
+  type MeshPhysicalMaterial,
+  type MeshStandardMaterial,
+  type Texture,
+} from "three";
+import {
+  output,
+  ref,
+  type Frame,
+  type Graph,
+  type Maps,
+  type Material,
+  type Output,
+  type Value,
+} from "../runtime/asd3d.ts";
+import { wire, type Command } from "./native.ts";
+
+type Bitmap = { data: Uint8Array; width: number; height: number };
+export type Surface = {
+  color: number[];
+  metal: number;
+  rough: number;
+  emission: number;
+  glow?: number[];
+  transmission: number;
+  ior: number;
+  alpha: number;
+  nodes?: Graph;
+  texture?: string;
+  maps?: Maps;
+  normalStrength?: number;
+  textureAlpha?: boolean;
+  alphaTest?: number;
+  packed?: boolean;
+};
+export const hasMaps = (m: Surface) =>
+  !!m.texture || Object.values(m.maps ?? {}).some(Boolean);
+
+// Resolve asset IDs and embedded images once. Color and data uses of the same
+// file need separate Blender images because color space belongs to the image.
+export function materialLibrary(
+  commands: Command[],
+  alias: () => string,
+  folder: string,
+  ctx: Frame,
+) {
+  const materials = new Map<string, string>();
+  const images = new Map<string, string>();
+  const bitmaps = new Map<Bitmap, string>();
+  function embedded(texture?: Texture | null) {
+    const bitmap = texture?.image as Bitmap | undefined;
+    if (!bitmap) return;
+    let file = bitmaps.get(bitmap);
+    if (!file) {
+      file = join(folder, "texture-" + bitmaps.size + ".png");
+      const { width, height, data } = bitmap;
+      writeFileSync(
+        file,
+        PNG.sync.write({ width, height, data: Buffer.from(data) } as PNG),
+      );
+      bitmaps.set(bitmap, file);
+    }
+    return file;
+  }
+  function material(m?: Material, imported?: MeshStandardMaterial): Surface {
+    if (m === undefined && imported) {
+      const p = imported as MeshPhysicalMaterial;
+      const glow = p.emissive?.toArray() ?? [0, 0, 0];
+      return {
+        color: p.color.toArray(),
+        metal: p.metalness ?? 0,
+        rough: p.roughness ?? 0.5,
+        emission: glow.some((v) => v > 0) ? (p.emissiveIntensity ?? 1) : 0,
+        glow,
+        transmission: p.transmission ?? 0,
+        ior: p.ior ?? 1.5,
+        alpha: p.opacity ?? 1,
+        texture: embedded(p.map),
+        textureAlpha: p.transparent || p.alphaTest > 0,
+        alphaTest: p.alphaTest,
+        normalStrength: p.normalScale?.x,
+        packed: true,
+        maps: {
+          metal: embedded(p.metalnessMap),
+          roughness: embedded(p.roughnessMap),
+          normal: embedded(p.normalMap),
+          emission: embedded(p.emissiveMap),
+          ao: embedded(p.aoMap),
+          transmission: embedded(p.transmissionMap),
+        },
+      };
+    }
+    const p =
+      typeof m === "string" || Array.isArray(m) ? { color: m } : (m ?? {});
+    const maps = Object.fromEntries(
+      Object.entries(p.maps ?? {})
+        .filter(([, id]) => !!id)
+        .map(([k, id]) => [k, ctx.asset(id)]),
+    ) as Maps;
+    return {
+      color: Array.isArray(p.color)
+        ? p.color
+        : new Color(p.color ?? "#ffffff").toArray(),
+      metal: p.metal ?? (maps.metal || maps.orm ? 1 : 0),
+      rough: p.roughness ?? (maps.roughness || maps.orm ? 1 : 0.45),
+      emission: p.emission ?? (maps.emission ? 1 : 0),
+      transmission: p.transmission ?? (maps.transmission ? 1 : 0),
+      ior: p.ior ?? 1.5,
+      alpha: p.alpha ?? 1,
+      nodes: p.nodes,
+      texture: p.texture ? ctx.asset(p.texture) : undefined,
+      normalStrength: p.normalStrength,
+      maps,
+    };
+  }
+
+  function image(file: string, data: boolean) {
+    const key = JSON.stringify([file, data]);
+    let id = images.get(key);
+    if (!id) {
+      id = alias();
+      images.set(key, id);
+      commands.push({
+        call: "data.images.load",
+        args: { filepath: file, check_existing: false },
+        as: id,
+      });
+      if (data)
+        commands.push({
+          set: id + ".colorspace_settings",
+          args: { name: "Non-Color" },
+        });
+    }
+    return id;
+  }
+
+  function attach(ob: string, m: Surface) {
+    const key = JSON.stringify(m);
+    let id = materials.get(key);
+    if (!id) {
+      id = alias();
+      commands.push({
+        call: "data.materials.new",
+        args: { name: "Surface " + materials.size },
+        as: id,
+      });
+      materials.set(key, id);
+      const tree = id + ".node_tree";
+      const spec = surfaceNodes(m, image);
+      wire(commands, tree, spec, alias);
+      if (m.nodes) wire(commands, tree, m.nodes, alias);
+    }
+    commands.push({
+      call: ob + ".data.materials.append",
+      args: { material: ref(id) },
+    });
+  }
+  return { image, material, attach };
+}
+
+type Input = Value | Output;
+function surfaceNodes(
+  m: Surface,
+  image: (file: string, data: boolean) => string,
+): Graph {
+  const graph: Graph = {};
+  const maps = m.maps ?? {};
+  const loaded = new Map<string, string>();
+  function tex(file: string, data = true) {
+    const id = image(file, data);
+    let node = loaded.get(id);
+    if (!node) {
+      node = "Map " + loaded.size;
+      loaded.set(id, node);
+      graph[node] = { type: "ShaderNodeTexImage", fields: { image: ref(id) } };
+    }
+    return node;
+  }
+  function channel(file: string, c: "Red" | "Green" | "Blue") {
+    const source = tex(file);
+    const name = source + " channels";
+    graph[name] ??= {
+      type: "ShaderNodeSeparateColor",
+      inputs: { Color: output(source) },
+    };
+    return output(name, c);
+  }
+  function scale(
+    name: string,
+    source: Output | undefined,
+    factor: number,
+  ): Input {
+    if (!source) return factor;
+    if (factor === 1) return source;
+    graph[name] = {
+      type: "ShaderNodeMath",
+      fields: { operation: "MULTIPLY" },
+      inputs: { 0: source, 1: factor },
+    };
+    return output(name);
+  }
+  function tint(name: string, color: number[], file?: string): Input {
+    if (!file) return [...color, 1];
+    const source = output(tex(file, false));
+    if (color.every((v) => v === 1)) return source;
+    graph[name] = {
+      type: "ShaderNodeVectorMath",
+      fields: { operation: "MULTIPLY" },
+      inputs: { 0: source, 1: color },
+    };
+    return output(name);
+  }
+
+  let base = tint("Base tint", m.color, m.texture);
+  let alpha = scale(
+    "Opacity",
+    maps.alpha
+      ? channel(maps.alpha, "Red")
+      : m.textureAlpha && m.texture
+        ? output(tex(m.texture, false), "Alpha")
+        : undefined,
+    m.alpha,
+  );
+  if (m.alphaTest) {
+    graph["Alpha test"] = {
+      type: "ShaderNodeMath",
+      fields: { operation: "GREATER_THAN" },
+      inputs: { 0: alpha, 1: m.alphaTest },
+    };
+    alpha = output("Alpha test");
+  }
+  const ao = maps.ao ?? maps.orm;
+  if (ao) {
+    graph["Occlusion"] = {
+      type: "ShaderNodeVectorMath",
+      fields: { operation: "MULTIPLY" },
+      inputs: {
+        0: Array.isArray(base) ? m.color : base,
+        1: channel(ao, "Red"),
+      },
+    };
+    base = output("Occlusion");
+  }
+  const rough = maps.roughness ?? maps.orm;
+  const metal = maps.metal ?? maps.orm;
+  const inputs: Record<string, Input> = {
+    "Base Color": base,
+    Alpha: alpha,
+    IOR: m.ior,
+    "Emission Color":
+      maps.emission || m.glow
+        ? tint("Emission tint", m.glow ?? [1, 1, 1], maps.emission)
+        : base,
+    "Emission Strength": m.emission,
+    "Transmission Weight": scale(
+      "Transmission",
+      maps.transmission ? channel(maps.transmission, "Red") : undefined,
+      m.transmission,
+    ),
+    Roughness: scale(
+      "Roughness",
+      rough
+        ? channel(rough, m.packed || !maps.roughness ? "Green" : "Red")
+        : undefined,
+      m.rough,
+    ),
+    Metallic: scale(
+      "Metallic",
+      metal
+        ? channel(metal, m.packed || !maps.metal ? "Blue" : "Red")
+        : undefined,
+      m.metal,
+    ),
+  };
+  if (maps.normal) {
+    graph["Normal map"] = {
+      type: "ShaderNodeNormalMap",
+      inputs: {
+        Color: output(tex(maps.normal)),
+        Strength: m.normalStrength ?? 1,
+      },
+    };
+    inputs.Normal = output("Normal map");
+  }
+  graph["Principled BSDF"] = { inputs };
+  return graph;
+}

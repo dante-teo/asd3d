@@ -14,12 +14,16 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { id } from "./schema.ts";
 
+export const frameNumber = (n: number) => String(n).padStart(7, "0");
+export const framePath = (work: string, n: number, format: string) =>
+  join(work, frameNumber(n) + "." + format);
+export const lightmapPath = (directory: string) => join(directory, "lighting.exr");
+
 const ownerFile = ".asd3d-owner";
 const lockFile = "running";
 const scratch = new Set([
   "done.json",
   "job.json",
-  "worker.py",
   "render.png",
   "result.mp4",
 ]);

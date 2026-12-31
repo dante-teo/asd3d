@@ -1,0 +1,13 @@
+import { scene } from "../../asd3d.ts"
+
+export default scene({
+  sky: { world: "#ebdbd1", strength: 0.35 },
+  floor: { plane: 500, material: "#ca6847" },
+  ring: {
+    torus: [0.72, 0.27], at: [0, 0, 0.99], rotate: [90, 0, 0],
+    material: { color: "#fff0ca", roughness: 0.22 },
+  },
+  key: { light: [-3, -3, 5], size: 3, power: 175 },
+  rim: { light: [2, 3, 4], size: 2, power: 100 },
+  main: { camera: [3.8, -5.6, 3.1], target: [0, 0, 1], fov: 25 },
+})

@@ -1,110 +1,117 @@
 # asd3d
 
-Render named shots from one portable `.asd3d` project. Use normal Blender Python for modeling, lighting, rigging and animation. A Bun CLI resolves assets, runs a clean headless Cycles worker per shot and encodes movies with FFmpeg.
+Render stills and silent movies from portable TypeScript projects. Give each object a name and change only the fields a shot needs. JSON manifests connect assets, scenes and shots. The CLI runs each trusted shot in a fresh Bun process and drives a Python-free native Blender build. Choose Cycles on CPU or Metal, or EEVEE on Metal.
 
-## Built-in agent guide
+```ts
+// scenes/studio/setup.ts
+import { scene } from "../../asd3d.ts"
 
-Run `./asd3d skills` from the repository root, or `asd3d skills` with the CLI on your PATH. The guide works offline without a project, Blender or a separate skill installation. Reading a lesson prints instructions without running its examples.
-
-```sh
-./asd3d skills
-./asd3d skills project
-./asd3d skills shots --json
+export default scene({
+  block: { box: 1, bevel: .08, at: [0, 0, .5], material: "#278b80" },
+  floor: { plane: 100 },
+  key: { light: [-3, -4, 5], size: 3, power: 700 },
+  main: { camera: [2, -4, 2], target: [0, 0, .5] },
+})
 ```
 
-For a new production, begin with `start`. For an existing project, read `project` and use `inspect` to find the actual IDs before following examples. The starter uses `studio`, `poster` and `turn`. The bundled Studio example uses `table`, `poster`, `detail` and `orbit`.
+```ts
+// shots/turn/animate.ts
+import { shot, smooth } from "../../asd3d.ts"
 
-| Task | Topic |
-| --- | --- |
-| Import models or share Python modules | `assets` |
-| Build geometry, materials, lights and cameras | `scenes` |
-| Animate objects, move a camera or copy a shot | `shots` |
-| Preview frames and check exported files | `render` |
-| Recover interrupted videos or inspect cached frames | `resume` |
+export default shot(({ t }) => ({
+  block: { rotate: [0, 0, 180 * smooth(t)] },
+}))
+```
 
-For automation, read `./asd3d skills --json`, choose an `id` from `topics`, then run `./asd3d skills ID --json`. The response includes `id`, `summary` and Markdown `content`. Use `./asd3d schema shot` for exact manifest fields.
+## Start
 
-## First render
-
-Run these commands from the repository root with Bun 1.3 or newer. For rendering, use Blender 5.3.1 or [build the headless kernel on Apple Silicon](engine/README.md#build). The CLI build and engine build are separate. If the kernel is already in `dist/engines/`, you can skip installing Blender.
-
-Movies require FFmpeg with libx264. `doctor` checks Blender and FFmpeg. You can create, inspect and validate projects with Bun alone.
+Building the engine requires Apple silicon, macOS, Xcode with a current macOS SDK, Bun, CMake, Ninja, Git and Git LFS. Follow [engine setup](engine/README.md) for the pinned native build. FFmpeg with libx264 is needed for movies and the full doctor check. Set `ASD3D_FFMPEG` to override the executable.
 
 ```sh
 bun install --frozen-lockfile
+bun run engine sync
+bun run engine build
 ./asd3d doctor
-./asd3d inspect examples/Studio.asd3d
+./asd3d init Film.asd3d
+./asd3d inspect Film.asd3d --json
+./asd3d validate Film.asd3d
+./asd3d render Film.asd3d --shot turn --frame 12 --scale 25 --samples 2
+./asd3d render Film.asd3d --shot poster
+./asd3d render Film.asd3d --shot turn
+```
+
+The starter animates a porcelain ring. Try the two snippets above together to replace it with a rotating block. Find the results in `Film.renders/`. Only render trusted TypeScript. Project code has your permissions. Inspection, schema lookup and validation never execute it.
+
+For a more detailed production, see [Studio](examples/Studio.asd3d). The same procedural rangefinder and lighting rig appear in a poster, a close-up and a two-second camera orbit.
+
+```sh
 ./asd3d render examples/Studio.asd3d --shot poster
-./asd3d render examples/Studio.asd3d --shot orbit --frame 24 --scale 50 --samples 4
+./asd3d render examples/Studio.asd3d --shot orbit --frame 24 --scale 50
 ./asd3d render examples/Studio.asd3d --all
 ```
 
-Look in `examples/Studio.renders/` for `poster.png`, `detail.png`, `orbit.0000024.png` and `orbit.mp4`. Rendering a shot again replaces the matching deliverable only after the new render succeeds. Choose a different destination with `--out DIRECTORY`.
-
-**Render only trusted projects.** Project Python runs with your user permissions. Inspection, schema lookup and validation never execute project code.
-
-## Make a second animation from the same scene
-
-Choose an unused project name. The starter project includes a still named `poster` and a two-second animation named `turn`.
+The [Fluids](examples/Fluids.asd3d) example drives the bundled Mantaflow C++ solver from TypeScript. The same scene renders as a still or an animated sequence.
 
 ```sh
-./asd3d init Film.asd3d
+./asd3d render examples/Fluids.asd3d --shot poster --engine cycles --device cpu
+./asd3d render examples/Fluids.asd3d --shot flow --frame 26 --engine eevee
+```
+
+## Bake the set once
+
+[Gallery](examples/Gallery.asd3d) has a fixed set and a moving sculpture. Bake static lighting with Cycles on Metal, then reuse one HDR atlas for both EEVEE shots.
+
+```sh
+./asd3d bake examples/Gallery.asd3d --scene hall --device metal --size 2048 --samples 48
+./asd3d render examples/Gallery.asd3d --all --engine eevee --device metal --baked
+```
+
+Use `--pass indirect` on the bake to keep direct lighting and moving shadows live. Mark actors `bake: false`. For simulation playback, use `./asd3d bake examples/Fluids.asd3d --shot flow` and render with `--sim-cache`. Both caches stay outside the project. For a single texture add `--object sculpture.core --pass normal` to the scene bake command. See [baking and reuse](docs/project.md#baking-and-reuse).
+
+## Built-in agent skill
+
+Run `./asd3d skills` or request a topic directly. The guide works offline without a project or renderer. Add `--json` for an index or Markdown lesson content.
+
+| Topic | Use |
+| --- | --- |
+| `start`, `project` | Create, inspect and validate a package |
+| `scenes`, `api` | Read a complete setup and the [node reference](docs/project.md#node-reference) |
+| `assets` | Reuse fragments and import meshes or textures |
+| `native` | Discover operators, edit data, build node graphs and insert keys |
+| `baking` | Bake Cycles lightmaps for EEVEE, export texture maps and reuse simulation frames |
+| `physics` | Simulate liquids, smoke, fire, cloth and rigid or soft bodies |
+| `shots` | Animate, cut between cameras and vary a shot |
+| `render`, `resume` | Preview, export and recover video |
+
+See the [project guide](docs/project.md) for the full contract.
+
+## Variations
+
+```sh
 ./asd3d add Film.asd3d shot reverse --from turn
-./asd3d inspect Film.asd3d --ref scene:studio
-```
-
-`--from` copies the shot's local files. The new shot initially looks identical. In `Film.asd3d/shots/reverse/animate.py`, change `(scene.frame_end, pi)` to `(scene.frame_end, -pi)`. This reverses the ring's rotation for that shot. Changes in `scenes/studio/setup.py` affect all three shots.
-
-```sh
-./asd3d validate Film.asd3d
-./asd3d render Film.asd3d --shot reverse --frame 12 --scale 25 --samples 2
-./asd3d render Film.asd3d --all
-```
-
-The preview is `Film.renders/reverse.0000012.png`. The batch produces `poster.png`, `turn.mp4` and `reverse.mp4`. Use `--frame` for a separate image. **Using `--scale` alone still replaces the normal output** on success. Use `--out ./previews` to keep lower-resolution movies separate.
-
-## Add assets, scripts and shots
-
-Use `./asd3d init Film.asd3d --empty` for a blank production. The following examples use the starter's `studio` scene and assume you have the files being imported.
-
-```sh
-./asd3d add Film.asd3d asset lamp ./lamp.glb
-./asd3d add Film.asd3d asset room ./room-files --source room.gltf
-./asd3d add Film.asd3d script lighting ./lights.py
 ./asd3d add Film.asd3d shot closeup --scene studio
 ./asd3d add Film.asd3d shot pan --scene studio --video
-```
-
-Use `./asd3d add Film.asd3d scene kitchen` to create a new Python scene. Set up a camera in its `setup.py` before rendering. Add the shared resources you need to its manifest's `uses` list. See the [project format and Python API](docs/project.md) and [complete example](examples/Studio.asd3d).
-
-## Inspect and validate
-
-```sh
-./asd3d inspect Film.asd3d --json
 ./asd3d inspect Film.asd3d --ref scene:studio
 ./asd3d schema shot
-./asd3d validate Film.asd3d
-./asd3d --help
 ```
 
-`inspect --ref` shows declared dependencies and every downstream consumer. Validation checks manifests, file paths, IDs, reference cycles and capture ranges. Render a preview frame to check Python execution, imported models, materials and camera selection.
-
-Use `--json` for machine-readable results on stdout. A nonzero exit code signals an error on stderr. With `--verbose`, subprocess logs go to stderr as well. For automation, see [CLI results and errors](docs/project.md#cli-results-and-errors).
+In `shots/reverse/animate.ts`, change `180` to `-180`. Only the copy changes. Edit the scene to change all its shots. Run `./asd3d --help` for import commands and all flags.
 
 ## Render options
 
 | Flag | Effect |
 | --- | --- |
 | `--shot ID` or `--all` | Render one shot or every shot sequentially |
-| `--frame N` | Render a numbered PNG without overwriting the movie |
+| `--frame N` | Render a numbered PNG. Videos keep their shot timing. Stills use frame N with `t = 0` and `seconds = 0` |
 | `--scale 25` | Use quarter-size dimensions for a quick preview |
-| `--samples 4` | Override Cycles samples for this invocation |
+| `--samples 4` | Override samples per pixel for this invocation |
+| `--engine cycles\|eevee` | Choose Cycles or EEVEE. EEVEE requires Metal |
 | `--device auto\|cpu\|metal` | Auto selects Metal when available, then CPU. Explicit Metal fails if unavailable |
 | `--keep-frames` | Retain intermediate PNGs in the hidden frame directory |
 | `--resume` | Reuse completed PNGs from an unchanged video job |
 | `--out DIRECTORY` | Write deliverables outside the source package |
 
-Video exports are silent H.264 MP4 files. If a project still declares `audio`, [migrate its shot manifests](docs/project.md#migrating-older-video-shots) before validation.
+Video exports are silent H.264 MP4 files.
 
 The frame interval includes both endpoints and FPS must be an integer. Interrupted video jobs keep intermediate frames. Retry with the same options and `--resume`. Reserve enough free space for all frames. See [resume limitations](docs/project.md#resuming-video).
 
@@ -125,34 +132,18 @@ asd3d keeps video frames in the output directory. There is no global asd3d rende
 bun run build
 export PATH="$PWD/dist:$PATH"
 asd3d doctor
-```
-
-The PATH change lasts for the current shell. The bundle in `dist/asd3d` needs Bun at runtime. `bun run compile` embeds Bun into `dist/asd3d-standalone`. Both locate the versioned kernel under `dist/engines/`. The CLI uses Bun APIs and has no Node.js runtime requirement. Zod is the only production dependency, providing validation and JSON Schema from the same definitions.
-
-Both builds embed the Python worker, starter templates and agent guide. Rebuild the executable you use after changing any of these inputs or the CLI. The source launcher `./asd3d` picks up edits immediately.
-
-The [lesson definitions](src/skills.ts) select sections of the [project guide](docs/project.md) by exact heading. If you rename a referenced heading, update its lesson and run `bun run test`. Each selected section includes its level-three subsections.
-
-On macOS, run `bun run finder` once per installation location to register the small Finder helper. Keep `dist/asd3d Finder.app` in place. Finder displays a package as one document. Double-clicking reveals the manifest and never starts a render. Use **Show Package Contents** or edit the directory from your editor. The helper is optional for CLI use.
-
-For a source-built kernel and upgrades, see [engine maintenance](engine/README.md). Override discovery with `ASD3D_BLENDER` or `ASD3D_FFMPEG` pointing to executables. Each new project records the Blender release it expects.
-
-## Verification
-
-```sh
 bun run check
 bun run test
 bun run test:render
+bun run test:metal
 ```
 
-Rendering tests require Blender, FFmpeg and ffprobe. They exercise real CPU renders, OBJ and glTF input, procedural Python modules, multiple shots, camera overrides, silent video export, frame recovery and failure handling. To verify GPU access separately on a Metal-capable Mac, run `./asd3d render examples/Studio.asd3d --shot detail --device metal --scale 10 --samples 1 --out ./Studio-check.renders --json` and check the returned `device`.
+The source launcher, Bun bundle and standalone executable use the same versioned `dist/native/` directory. Keep `native/` beside the distributed CLI. The standalone binary embeds Bun. See [engine maintenance](engine/README.md). Rendering tests also require ffprobe.
+
+Three.js supplies geometry and model loaders. pngjs and jpeg-js decode textures. The native renderer handles PNG, JPEG and EXR output. Zod checks manifests and node fields. Generated projects import only the local API. They need no dependency installation.
+
+Run `bun run finder` on macOS to register the optional Finder helper. Double-clicking a package reveals the manifest without running code. Use **Show Package Contents** to edit it.
 
 ## License
 
-asd3d is free software under the [GNU General Public License](LICENSE), version 3 or any later version (`GPL-3.0-or-later`). It comes without warranty.
-
-You can use asd3d commercially, including to offer a paid rendering service. Running it on a server without transferring a copy does not by itself require publishing your server changes. If you distribute copies, including modified builds, follow the GPL's notice and corresponding source requirements.
-
-Blender and FFmpeg are separate dependencies with their own licenses. See [Blender's licensing guidance](https://www.blender.org/about/license/) for Python scripts and rendered artwork. The asd3d license does not grant rights to third-party assets.
-
-**Hosting caution.** Rendering executes project Python with the worker's permissions. A separate Blender process does not sandbox uploaded code. Isolate untrusted jobs from host files, credentials, the network and other tenants before accepting uploads.
+asd3d is free software under the [GNU General Public License](LICENSE), version 3 or any later version (`GPL-3.0-or-later`). It comes without warranty. Third-party dependencies and assets retain their respective licenses.

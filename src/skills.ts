@@ -1,11 +1,11 @@
 import guide from "../docs/project.md" with { type: "text" };
-import setup from "../runtime/starter.py" with { type: "text" };
-import animate from "../runtime/animate.py" with { type: "text" };
+import setup from "../runtime/starter.txt" with { type: "text" };
+import animate from "../runtime/animate.txt" with { type: "text" };
 
 const overview = `Keep one production in a .asd3d folder. JSON manifests connect reusable
-assets and scenes to shots. Write ordinary Blender Python (bpy) for 3D work.
+assets and scenes to shots. Write declarative TypeScript for 3D work.
 Inspect existing projects before editing. Validate changes, then preview
-a frame before rendering the full shot. Render only trusted Python.`;
+a frame before rendering the full shot. Render only trusted TypeScript.`;
 
 const preview =
   "asd3d render Film.asd3d --shot turn --frame 12 --scale 25 --samples 2 --out drafts --json";
@@ -22,7 +22,7 @@ package name. For an existing project, skip init and use its actual shot IDs.
     asd3d validate Film.asd3d
 
 The starter has one studio scene shared by poster (still) and turn (video).
-Edit scenes/studio/setup.py for both shots or shots/turn/animate.py for
+Edit scenes/studio/setup.ts for both shots or shots/turn/animate.ts for
 the animation alone. Validate after editing. Only render trusted projects.
 
     asd3d doctor
@@ -38,33 +38,63 @@ produces drafts/turn.0000012.png. Use "asd3d skills scenes" to study the setup.`
     intro: `Start with asd3d inspect Film.asd3d --json and read project.json.
 Use the IDs returned by inspect. Examples below use a custom room scene.
 Run asd3d schema shot for exact fields (also project, scene, asset, script).
-Run asd3d validate Film.asd3d after changes. Neither command runs Python.`,
-    sections: ["# Project format 1", "## Project", "## How references work"],
+Run asd3d validate Film.asd3d after changes. Neither command executes project code.`,
+    sections: ["# Project format 2", "## Project", "## How references work"],
   },
   {
     id: "assets",
-    summary: "Import models and share Python modules",
+    summary: "Import models and share TypeScript modules",
     intro: `For a custom room scene, copy inputs into the package:
 
     asd3d add Film.asd3d asset lamp lamp.glb
-    asd3d add Film.asd3d script studio light.py
+    asd3d add Film.asd3d script studio light.ts
 
 For a model with external textures, use a folder instead of the first command:
 
     asd3d add Film.asd3d asset lamp LampFolder --source lamp.gltf
 
-Declare both IDs in the scene's uses list, then load them in setup.py.
+Declare both IDs in the scene's uses list, then load them in setup.ts.
 Check consumers with asd3d inspect Film.asd3d --ref asset:lamp before editing.`,
-    sections: ["## Assets and shared scripts", "## Scenes"],
+    sections: ["## Assets and shared scripts"],
   },
   {
     id: "scenes",
-    summary: "Build geometry, materials, lighting and a camera with bpy",
+    summary: "Build geometry, materials, lighting and a camera in TypeScript",
     intro: `Use asd3d add Film.asd3d scene room to create another scene.
 Keep shared geometry and lights in the scene. Name objects used by shots.
-Here is the starter scenes/studio/setup.py, complete with an active camera.`,
-    python: setup,
-    sections: ["## Python runtime"],
+Here is the starter scenes/studio/setup.ts, complete with an active camera.`,
+    typescript: setup,
+    sections: ["## Scenes"],
+  },
+  {
+    id: "api",
+    summary: "Look up every node, material, transform and frame field",
+    intro:
+      "Use asd3d skills scenes for a complete scene. Import helpers from the project’s asd3d.ts.",
+    sections: ["## Node reference", "## Frame context"],
+  },
+  {
+    id: "native",
+    summary:
+      "Edit meshes with BMesh and use native data, operators, rigging and keyframes",
+    intro:
+      "Run asd3d native describe on a live path or types.TypeName to look up fields and methods.",
+    sections: ["## Native operations"],
+  },
+  {
+    id: "physics",
+    summary: "Simulate fire, smoke, water, cloth, soft bodies and rigid bodies",
+    intro:
+      "Use TypeScript to control native solvers. Preview with asd3d render and --frame before exporting a movie.",
+    sections: ["## Physics and volumes"],
+  },
+  {
+    id: "baking",
+    summary:
+      "Bake lighting for EEVEE, Cycles texture maps and simulation frames",
+    intro:
+      "Bake fixed geometry by scene and simulation data by shot. Use only trusted TypeScript projects.",
+    sections: ["## Baking and reuse"],
   },
   {
     id: "shots",
@@ -74,17 +104,17 @@ Here is the starter scenes/studio/setup.py, complete with an active camera.`,
     asd3d add Film.asd3d shot cover --scene room
     asd3d add Film.asd3d shot pan --scene room --video
 
-For the camera move below, save move.py beside shots/pan/shot.json and
+For the camera move below, save move.ts beside shots/pan/shot.json and
 set its script field as shown. For object animation, the starter's turn
-shot instead targets the Ring created by the studio scene:`,
-    python: animate,
+shot instead targets the ring created by the studio scene:`,
+    typescript: animate,
     sections: ["## Shots"],
   },
   {
     id: "render",
     summary: "Preview, export and check results",
-    intro: `Rendering executes project Python with your permissions. Only render
-trusted projects. Check Blender and FFmpeg with asd3d doctor. Validate
+    intro: `Rendering executes project TypeScript with your permissions. Only render
+trusted projects. Use --engine cycles for CPU or Metal and --engine eevee for Metal graphics. Check the renderer and FFmpeg with asd3d doctor. Validate
 manifests first, then preview a representative frame in a separate folder.
 
     asd3d validate Film.asd3d
@@ -109,7 +139,10 @@ projects. Check with --dry-run and only delete cached frames on request.`,
 
 export function guideSections(markdown: string, headings: string[]) {
   // Keep level-three subsections with their parent in the embedded guide.
-  const parts = markdown.replaceAll("\r\n", "\n").trim().split(/^(?=##? )/m);
+  const parts = markdown
+    .replaceAll("\r\n", "\n")
+    .trim()
+    .split(/^(?=##? )/m);
   return headings.map((heading) => {
     const part = parts.find((text) => text.startsWith(heading + "\n"));
     if (!part) throw new Error(`Missing project guide section: ${heading}`);
@@ -117,9 +150,14 @@ export function guideSections(markdown: string, headings: string[]) {
   });
 }
 
-function lessonContent({ intro, python, sections }: (typeof lessons)[number]) {
+function lessonContent({
+  intro,
+  typescript,
+  sections,
+}: (typeof lessons)[number]) {
   const blocks = [intro];
-  if (python) blocks.push(["```python", python.trim(), "```"].join("\n"));
+  if (typescript)
+    blocks.push(["```typescript", typescript.trim(), "```"].join("\n"));
   if (sections.length) blocks.push(...guideSections(guide, sections));
   return blocks.join("\n\n");
 }
@@ -128,7 +166,9 @@ export function skills(id?: string) {
   const usage = "asd3d skills [topic] [--json]";
   if (id === undefined) {
     const topics = lessons.map(({ id, summary }) => ({ id, summary }));
-    const list = topics.map((t) => `  asd3d skills ${t.id.padEnd(9)} ${t.summary}`);
+    const list = topics.map(
+      (t) => `  asd3d skills ${t.id.padEnd(9)} ${t.summary}`,
+    );
     return {
       data: { usage, overview, topics },
       text: [usage, overview, list.join("\n")].join("\n\n"),

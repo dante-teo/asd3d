@@ -7,11 +7,18 @@ import {
   constants,
   rmSync,
 } from "node:fs";
-import starter from "../runtime/starter.py" with { type: "text" };
-import animate from "../runtime/animate.py" with { type: "text" };
+import starter from "../runtime/starter.txt" with { type: "text" };
+import animate from "../runtime/animate.txt" with { type: "text" };
 import instructions from "../runtime/AGENTS.md" with { type: "text" };
-import { defaultVersion } from "./engine.ts";
-import { checkFilename, files, packagePath, validateCapture, type Library } from "./project.ts";
+// @ts-expect-error Bun reads this module as source text for portable projects.
+import api from "../runtime/asd3d.ts" with { type: "text" };
+import {
+  checkFilename,
+  files,
+  packagePath,
+  validateCapture,
+  type Library,
+} from "./project.ts";
 import { id, schemas, type Kind } from "./schema.ts";
 
 function write(file: string, content: unknown) {
@@ -30,19 +37,30 @@ export function init(input: string, empty = false) {
   mkdirSync(dirname(root), { recursive: true });
   mkdirSync(root);
   write(join(root, "project.json"), {
-    version: 1,
+    version: 2,
     name: basename(root, ".asd3d"),
-    blender: defaultVersion,
     defaults: { width: 960, height: 540, samples: 12, fps: 24 },
   });
   for (const dir of ["assets", "scripts", "scenes", "shots"])
     mkdirSync(join(root, dir));
+  write(join(root, "asd3d.ts"), api);
+  write(join(root, "tsconfig.json"), {
+    compilerOptions: {
+      target: "ESNext",
+      module: "Preserve",
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+    },
+    include: ["**/*.ts"],
+  });
   write(join(root, "AGENTS.md"), instructions);
   if (!empty) {
-    write(join(root, "scenes/studio/setup.py"), starter);
+    write(join(root, "scenes/studio/setup.ts"), starter);
     write(join(root, "scenes/studio/scene.json"), {
       id: "studio",
-      script: "setup.py",
+      script: "setup.ts",
     });
     write(join(root, "shots/poster/shot.json"), {
       id: "poster",
@@ -55,9 +73,9 @@ export function init(input: string, empty = false) {
       type: "video",
       start: 1,
       end: 48,
-      script: "animate.py",
+      script: "animate.ts",
     });
-    write(join(root, "shots/turn/animate.py"), animate);
+    write(join(root, "shots/turn/animate.ts"), animate);
   }
   return root;
 }
@@ -110,11 +128,11 @@ export function add(
       : { type: "image" };
     data = { id: name, scene: base.ref, ...capture };
   } else if (kind === "scene") {
-    data = { id: name, script: "setup.py" };
+    data = { id: name, script: "setup.ts" };
   } else {
     if (kind === "asset" && !file)
       throw new Error("Provide the asset source file to copy");
-    const source = opts.source ?? (file ? basename(file) : "main.py");
+    const source = opts.source ?? (file ? basename(file) : "main.ts");
     checkFilename(source);
     if (source.toLowerCase() === kind + ".json" || source.startsWith("."))
       throw new Error("Reserved filename");
@@ -145,7 +163,8 @@ export function add(
     } else if (opts.source) throw new Error("--source needs a folder");
     data = { id: name, source };
   }
-  if (kind === "shot") validateCapture(lib.project, schemas.shot.parse(data), manifest);
+  if (kind === "shot")
+    validateCapture(lib.project, schemas.shot.parse(data), manifest);
   else schemas[kind].parse(data);
   mkdirSync(dirname(dir), { recursive: true });
   mkdirSync(dir);
@@ -156,8 +175,15 @@ export function add(
       copyFileSync(origin, dest, constants.COPYFILE_EXCL);
     }
     if (kind === "scene")
-      write(join(dir, "setup.py"), "import bpy\n\nscene = bpy.context.scene\n");
-    if (kind === "script" && !file) write(join(dir, "main.py"), "import bpy\n");
+      write(
+        join(dir, "setup.ts"),
+        'import { scene } from "../../asd3d.ts"\n\nexport default scene({ main: { camera: [3, -5, 2] } })\n',
+      );
+    if (kind === "script" && !file)
+      write(
+        join(dir, "main.ts"),
+        'import { scene } from "../../asd3d.ts"\n\nexport default scene({})\n',
+      );
     write(manifest, data);
   } catch (err) {
     // This invocation created dir exclusively. Roll back a partial import.

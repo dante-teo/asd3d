@@ -1,12 +1,21 @@
 import { lstatSync, readFileSync, realpathSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ZodType } from "zod";
-import { schemas, settingsFor, type Kind, type Project, type Resource, type Shot } from "./schema.ts";
+import {
+  schemas,
+  settingsFor,
+  type Kind,
+  type Project,
+  type Resource,
+  type Shot,
+} from "./schema.ts";
 
 export function checkFilename(name: string) {
+  if (/\.py[ciowz]?$/i.test(name))
+    throw new Error("Only TypeScript code is supported in project packages.");
   if (/\.blend(?:\d+|@|\.gz)?$/i.test(name))
     throw new Error(
-      "Native Blender documents and backups are not project assets. Use Python or export a model such as GLB or OBJ.",
+      "Native Blender documents and backups are not project assets. Use TypeScript or export a model such as GLB or OBJ.",
     );
 }
 
@@ -17,12 +26,12 @@ export function packagePath(input: string) {
   return root;
 }
 
-// Walk without following links. The index is transient and validation never imports Python.
+// Walk without following links. The index is transient and validation never executes project code.
 export function* files(root: string, dir = ""): Generator<string> {
   for (const entry of readdirSync(join(root, dir), {
     withFileTypes: true,
   }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if ([".git", ".DS_Store", "__pycache__"].includes(entry.name)) continue;
+    if ([".git", ".DS_Store"].includes(entry.name)) continue;
     checkFilename(entry.name);
     const file = join(dir, entry.name);
     if (entry.isSymbolicLink())

@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Fluids",
+  "defaults": {
+    "width": 960,
+    "height": 540,
+    "samples": 12,
+    "fps": 24
+  }
+}

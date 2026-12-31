@@ -5,5 +5,5 @@
   "camera": "Camera",
   "width": 960,
   "height": 960,
-  "script": "setup.py"
+  "script": "setup.ts"
 }

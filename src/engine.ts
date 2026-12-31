@@ -1,43 +1,51 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
 import pin from "../engine/upstream.lock.json";
+export const standalone = import.meta.dir.startsWith("/$bunfs/");
 
-export const defaultVersion = pin.tag.slice(1);
-
-export function engine(version = defaultVersion) {
-  const local = join("engines", "v" + version, "bin/Blender");
-  const custom = process.env.ASD3D_BLENDER;
-  const executable = custom
-    ? Bun.which(custom)
-    : [
-        resolve(import.meta.dir, local),
-        resolve(import.meta.dir, "..", "dist", local),
-        resolve(dirname(process.execPath), local),
-        Bun.which("blender"),
-        "/Applications/Blender.app/Contents/MacOS/Blender",
-      ].find((p) => p && existsSync(p));
-  if (!executable)
-    throw new Error(
-      "Blender unavailable. Build the kernel or set ASD3D_BLENDER to a Blender executable.",
+export function nativeDirectory() {
+  const dist = import.meta.path.endsWith("/src/engine.ts")
+    ? resolve(import.meta.dir, "../dist")
+    : standalone
+      ? dirname(process.execPath)
+      : import.meta.dir;
+  return join(dist, "native", pin.tag);
+}
+export const mantaflowLibrary = () =>
+  join(nativeDirectory(), "Resources/lib/libasd_manta.dylib");
+export function engine() {
+  const dir = nativeDirectory();
+  const executable = join(dir, "bin/Blender");
+  if (!existsSync(executable) || !existsSync(mantaflowLibrary()))
+    throw Error(
+      "Missing native engine. Run bun run engine sync and bun run engine build.",
     );
-  const result = Bun.spawnSync([executable, "--version"]);
-  const info = result.stdout.toString();
-  const detected = /^Blender (\d+\.\d+\.\d+)/m.exec(info)?.[1];
-  if (!result.success || !detected)
-    throw new Error(
-      `Cannot determine Blender version: ${executable}\n${result.stderr}`,
-    );
-  if (version !== detected)
-    throw new Error(
-      `This project needs Blender ${version}. Found ${detected} at ${executable}. Set ASD3D_BLENDER or explicitly change project.json.`,
-    );
+  const info = JSON.parse(readFileSync(join(dir, "engine.json"), "utf8"));
+  if (info.commit !== pin.commit)
+    throw Error("Native engine revision mismatch");
+  const result = Bun.spawnSync(
+    [executable, "--background", "--factory-startup"],
+    { env: { ...process.env, ASD3D_NATIVE_JOB: "probe" } },
+  );
+  const device = /ASD3D_NATIVE_V1 (metal|cpu)/.exec(
+    result.stdout.toString(),
+  )?.[1];
+  if (!result.success || (device !== "cpu" && device !== "metal"))
+    throw Error("Native engine probe failed: " + result.stderr);
   return {
     executable,
-    version: detected,
-    commit: /build hash: (\w+)/.exec(info)?.[1],
+    mantaflow: mantaflowLibrary(),
+    engines: device === "metal" ? ["cycles", "eevee"] : ["cycles"],
+    resources: join(dir, info.assets),
+    device: device as "cpu" | "metal",
+    version: pin.tag.slice(1),
+    commit: pin.commit,
+    digest: new Bun.CryptoHasher("sha256")
+      .update(readFileSync(executable))
+      .update(readFileSync(mantaflowLibrary()))
+      .digest("hex"),
   };
 }
-
 export function ffmpeg() {
   const binary = Bun.which(process.env.ASD3D_FFMPEG || "ffmpeg");
   if (!binary)
@@ -62,11 +70,6 @@ export async function run(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: {
-      ...process.env,
-      PYTHONDONTWRITEBYTECODE: "1",
-      PYTHONUNBUFFERED: "1",
-    },
   });
   let tail = "";
   async function drain(stream: ReadableStream<Uint8Array>) {

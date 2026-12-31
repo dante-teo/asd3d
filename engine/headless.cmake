@@ -1,5 +1,3 @@
-# Applied after Blender's blender_headless.cmake. Keep Cycles, Metal,
-# Python, geometry, physics and denoising. Encoding is a separate process.
 foreach(feature
     BLENDER_THUMBNAILER INTERNATIONAL INPUT_IME XR_OPENXR
     OPENTIMELINEIO HYDRA USD MATERIALX CYCLES_OSL
@@ -7,5 +5,15 @@ foreach(feature
   set(WITH_${feature} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(WITH_CYCLES_DEVICE_METAL ON CACHE BOOL "" FORCE)
-set(WITH_PYTHON_SECURITY ON CACHE BOOL "" FORCE)
 set(WITH_INSTALL_COPYRIGHT ON CACHE BOOL "" FORCE)
+foreach(feature PYTHON PYTHON_INSTALL PYTHON_MODULE PYTHON_NUMPY MOD_FLUID MANPAGE)
+  set(WITH_${feature} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(WITH_CYCLES ON CACHE BOOL "" FORCE)
+set(PYTHON_EXECUTABLE "/usr/bin/false" CACHE FILEPATH "" FORCE)
+
+# EEVEE needs GHOST's offscreen Cocoa context even with --background.
+set(WITH_HEADLESS OFF CACHE BOOL "" FORCE)
+set(WITH_METAL_BACKEND ON CACHE BOOL "" FORCE)
+set(WITH_CODEC_FFMPEG ON CACHE BOOL "" FORCE)
+set(WITH_PYTHON_SECURITY OFF CACHE BOOL "" FORCE)

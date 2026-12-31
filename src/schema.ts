@@ -16,7 +16,9 @@ const localPath = z
     /^(?!\/|[A-Za-z]:)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^\\\x00\r\n\u2028\u2029]+$/,
     "Use a relative file path within this resource",
   );
-const python = localPath.endsWith(".py");
+const typescript = localPath
+  .endsWith(".ts")
+  .regex(/^(?!.*\.d\.ts$)/, "Use an executable .ts entry");
 const common = {
   id,
   name: z.string().min(1).optional(),
@@ -30,31 +32,30 @@ const settings = {
   height: z.int().min(4).max(65536).optional(),
   fps: z.int().min(1).max(32767).optional(),
   samples: z.int().min(1).max(16777216).optional(),
+  engine: z.enum(["cycles", "eevee"]).optional(),
   device: z.enum(["auto", "cpu", "metal"]).optional(),
 };
 const capture = {
   ...common,
   ...settings,
   scene: z.string().regex(new RegExp(`^scene:${idPattern}$`)),
-  script: python.optional(),
+  script: typescript.optional(),
   camera: z.string().min(1).optional(),
+  baked: z.boolean().optional(),
+  simCache: z.boolean().optional(),
   params: z.record(z.string(), z.unknown()).optional(),
 };
 const frame = z.int().min(0).max(1048574);
 
 export const schemas = {
   project: z.strictObject({
-    version: z.literal(1),
+    version: z.literal(2),
     name: z.string().min(1),
-    blender: z
-      .string()
-      .regex(/^\d+\.\d+\.\d+$/)
-      .optional(),
     defaults: z.strictObject(settings).optional(),
   }),
   asset: z.strictObject({ ...common, source: localPath }),
-  script: z.strictObject({ ...common, source: python }),
-  scene: z.strictObject({ ...common, script: python }),
+  script: z.strictObject({ ...common, source: typescript }),
+  scene: z.strictObject({ ...common, script: typescript }),
   shot: z.discriminatedUnion("type", [
     z.strictObject({
       ...capture,
@@ -95,7 +96,8 @@ export function settingsFor(project: Project, shot: Shot) {
     height = 1080,
     fps = 24,
     samples = 32,
+    engine = "cycles",
     device = "auto",
   } = { ...project.defaults, ...shot };
-  return { width, height, fps, samples, device };
+  return { width, height, fps, samples, engine, device };
 }

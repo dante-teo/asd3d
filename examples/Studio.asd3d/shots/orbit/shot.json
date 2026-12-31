@@ -5,6 +5,6 @@
   "type": "video",
   "start": 1,
   "end": 48,
-  "script": "move.py",
+  "script": "move.ts",
   "params": { "startAngle": -37.25, "endAngle": 31.5 }
 }
