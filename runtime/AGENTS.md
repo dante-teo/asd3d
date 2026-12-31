@@ -1,5 +1,7 @@
 # Editing this asd3d project
 
+Run `asd3d skills` for the built-in topic index. Read `asd3d skills project` before tracing shared dependencies, `asd3d skills scenes` for a complete bpy example or `asd3d skills shots` for animation and migration guidance. Use `--json` for structured output.
+
 Use ordinary Blender Python (bpy). Read project.json, then inspect the manifests for the target shot and scene. Run from the package's parent or use its absolute path. Replace NAME and the example IDs below with the actual project and resource names.
 
 - `asd3d inspect NAME.asd3d --json` lists resources. Add `--ref scene:studio` for details and consumers.
@@ -13,7 +15,7 @@ Use ordinary Blender Python (bpy). Read project.json, then inspect the manifests
 
 ## Conventions
 
-Each resource has a directory under assets, scripts, scenes or shots with a singular manifest (e.g. scene.json). Group directories are fine. IDs are stable lowercase slugs independent of paths. Use single-line resource-relative paths and no symlinks. Video dimensions must be even. Reference a scene with "scene:studio". List shared resources under "uses", e.g. ["asset:wood","script:lighting"]. Dependencies are transitive. Shot "audio" implies an asset reference automatically.
+Each resource has a directory under assets, scripts, scenes or shots with a singular manifest (e.g. scene.json). Group directories are fine. IDs are stable lowercase slugs independent of paths. Use single-line resource-relative paths and no symlinks. Video dimensions must be even. Reference a scene with "scene:studio". List shared resources under "uses", e.g. ["asset:wood","script:lighting"]. Dependencies are transitive. Video shots export silent MP4 files.
 
 Blender starts clean for every shot. All shots live in this one package. It runs the scene script, then the shot script. Both are regular Python files run as __main__. Build reusable objects and lights in the scene. Put camera moves and per-shot changes in the shot. Set bpy.context.scene.camera. A shot’s explicit camera overrides timeline marker cuts. Use portable models (GLB, OBJ) or procedural Python assets. Do not save Blender documents or use viewport operators. Let the CLI render, encode and name outputs. It controls Cycles, frame range, FPS, resolution, samples and device.
 

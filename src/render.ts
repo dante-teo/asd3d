@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { openWorkspace, outputPath } from "./cache.ts";
 import worker from "../runtime/worker.py" with { type: "text" };
 import { engine, ffmpeg, run } from "./engine.ts";
@@ -60,8 +60,6 @@ export function plan(lib: Library, shot: Shot, opts: Options) {
   const suffix =
     opts.frame === undefined ? "" : "." + String(opts.frame).padStart(7, "0");
   const filename = shot.id + suffix + "." + (video ? "mp4" : format);
-  const audio =
-    video && shot.audio ? join(lib.root, paths[shot.audio]!) : undefined;
   return {
     root: lib.root,
     shot,
@@ -73,7 +71,6 @@ export function plan(lib: Library, shot: Shot, opts: Options) {
     format,
     video,
     filename,
-    audio,
   };
 }
 
@@ -91,32 +88,8 @@ async function fingerprint(lib: Library) {
   return hash.digest("hex");
 }
 
-function audioCodec(file: string, encoder: string) {
-  if (!file.toLowerCase().endsWith(".m4a")) return "aac";
-  // Only pass through confirmed AAC from the same stream FFmpeg will map.
-  const probe = Bun.which(join(dirname(encoder), "ffprobe")) ?? Bun.which("ffprobe");
-  if (!probe) return "aac";
-  const result = Bun.spawnSync([
-    probe, "-v", "error", "-select_streams", "a:0",
-    "-show_entries", "stream=codec_name", "-of", "csv=p=0", file,
-  ]);
-  return result.success && result.stdout.toString().trim() === "aac" ? "copy" : "aac";
-}
-
 function encode(job: Job, encoder: string, work: string) {
   const { fps } = job.settings;
-  const audio = job.audio
-    ? [
-        "-i",
-        job.audio,
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0",
-        "-c:a",
-        audioCodec(job.audio, encoder),
-      ]
-    : ["-an"];
   return [
     encoder,
     "-nostdin",
@@ -130,7 +103,7 @@ function encode(job: Job, encoder: string, work: string) {
     String(job.start),
     "-i",
     "%07d.png",
-    ...audio,
+    "-an",
     "-t",
     String((job.end - job.start + 1) / fps),
     "-vf",
@@ -158,32 +131,6 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
   const dest = outputPath(lib.root, opts.out);
   const blender = engine(lib.project.blender);
   const encoder = jobs.some((job) => job.video) ? ffmpeg() : undefined;
-  // Fail before spending time on frames if a supplied soundtrack cannot decode.
-  for (const audio of new Set(jobs.map((job) => job.audio))) {
-    if (!audio || !encoder) continue;
-    await run(
-      [
-        encoder,
-        "-v",
-        "error",
-        "-nostdin",
-        "-xerror",
-        "-abort_on",
-        "empty_output",
-        "-i",
-        audio,
-        "-map",
-        "0:a:0",
-        "-t",
-        "0.05",
-        "-f",
-        "null",
-        "-",
-      ],
-      lib.root,
-      !!opts.verbose,
-    );
-  }
   const digest = encoder ? await fingerprint(lib) : undefined;
   mkdirSync(dest, { recursive: true });
   const out = realpathSync(dest);

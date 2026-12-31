@@ -60,10 +60,7 @@ export function source(resource: Resource) {
 
 export function dependencies(r: Resource) {
   const refs = new Set(r.data.uses);
-  if (r.kind === "shot") {
-    refs.add(r.data.scene);
-    if (r.data.type === "video" && r.data.audio) refs.add(r.data.audio);
-  }
+  if (r.kind === "shot") refs.add(r.data.scene);
   return [...refs];
 }
 

@@ -17,7 +17,6 @@ const localPath = z
     "Use a relative file path within this resource",
   );
 const python = localPath.endsWith(".py");
-const assetRef = z.string().regex(new RegExp(`^asset:${idPattern}$`));
 const common = {
   id,
   name: z.string().min(1).optional(),
@@ -68,7 +67,6 @@ export const schemas = {
       type: z.literal("video"),
       start: frame,
       end: frame,
-      audio: assetRef.optional(),
     }),
   ]),
 };

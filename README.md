@@ -2,11 +2,33 @@
 
 Render named shots from one portable `.asd3d` project. Use normal Blender Python for modeling, lighting, rigging and animation. A Bun CLI resolves assets, runs a clean headless Cycles worker per shot and encodes movies with FFmpeg.
 
+## Built-in agent guide
+
+Run `./asd3d skills` from the repository root, or `asd3d skills` with the CLI on your PATH. The guide works offline without a project, Blender or a separate skill installation. Reading a lesson prints instructions without running its examples.
+
+```sh
+./asd3d skills
+./asd3d skills project
+./asd3d skills shots --json
+```
+
+For a new production, begin with `start`. For an existing project, read `project` and use `inspect` to find the actual IDs before following examples. The starter uses `studio`, `poster` and `turn`. The bundled Studio example uses `table`, `poster`, `detail` and `orbit`.
+
+| Task | Topic |
+| --- | --- |
+| Import models or share Python modules | `assets` |
+| Build geometry, materials, lights and cameras | `scenes` |
+| Animate objects, move a camera or copy a shot | `shots` |
+| Preview frames and check exported files | `render` |
+| Recover interrupted videos or inspect cached frames | `resume` |
+
+For automation, read `./asd3d skills --json`, choose an `id` from `topics`, then run `./asd3d skills ID --json`. The response includes `id`, `summary` and Markdown `content`. Use `./asd3d schema shot` for exact manifest fields.
+
 ## First render
 
 Run these commands from the repository root with Bun 1.3 or newer. For rendering, use Blender 5.3.1 or [build the headless kernel on Apple Silicon](engine/README.md#build). The CLI build and engine build are separate. If the kernel is already in `dist/engines/`, you can skip installing Blender.
 
-Movies require FFmpeg with libx264. Install ffprobe alongside it for AAC passthrough. `doctor` checks Blender and FFmpeg. You can create, inspect and validate projects with Bun alone.
+Movies require FFmpeg with libx264. `doctor` checks Blender and FFmpeg. You can create, inspect and validate projects with Bun alone.
 
 ```sh
 bun install --frozen-lockfile
@@ -82,7 +104,9 @@ Use `--json` for machine-readable results on stdout. A nonzero exit code signals
 | `--resume` | Reuse completed PNGs from an unchanged video job |
 | `--out DIRECTORY` | Write deliverables outside the source package |
 
-Video uses an inclusive frame interval, integer FPS and H.264 MP4. Optional audio starts at the first exported frame. Interrupted video jobs keep intermediate frames. Retry with the same options and `--resume`. Reserve enough free space for all frames. See [resume limitations](docs/project.md#resuming-video).
+Video exports are silent H.264 MP4 files. If a project still declares `audio`, [migrate its shot manifests](docs/project.md#migrating-older-video-shots) before validation.
+
+The frame interval includes both endpoints and FPS must be an integer. Interrupted video jobs keep intermediate frames. Retry with the same options and `--resume`. Reserve enough free space for all frames. See [resume limitations](docs/project.md#resuming-video).
 
 ## Clear cached frames
 
@@ -103,7 +127,11 @@ export PATH="$PWD/dist:$PATH"
 asd3d doctor
 ```
 
-The PATH change lasts for the current shell. Run `bun run build` again after changing the CLI, Python worker or starter templates. The executable bundle in `dist/asd3d` needs Bun at runtime. It includes the Python worker, templates and schema validator. `bun run compile` optionally embeds Bun into `dist/asd3d-standalone`. Both locate the versioned kernel under `dist/engines/`. The CLI uses Bun APIs and has no Node.js runtime requirement. Zod is the only production dependency, providing validation and JSON Schema from the same definitions.
+The PATH change lasts for the current shell. The bundle in `dist/asd3d` needs Bun at runtime. `bun run compile` embeds Bun into `dist/asd3d-standalone`. Both locate the versioned kernel under `dist/engines/`. The CLI uses Bun APIs and has no Node.js runtime requirement. Zod is the only production dependency, providing validation and JSON Schema from the same definitions.
+
+Both builds embed the Python worker, starter templates and agent guide. Rebuild the executable you use after changing any of these inputs or the CLI. The source launcher `./asd3d` picks up edits immediately.
+
+The [lesson definitions](src/skills.ts) select sections of the [project guide](docs/project.md) by exact heading. If you rename a referenced heading, update its lesson and run `bun run test`. Each selected section includes its level-three subsections.
 
 On macOS, run `bun run finder` once per installation location to register the small Finder helper. Keep `dist/asd3d Finder.app` in place. Finder displays a package as one document. Double-clicking reveals the manifest and never starts a render. Use **Show Package Contents** or edit the directory from your editor. The helper is optional for CLI use.
 
@@ -117,7 +145,7 @@ bun run test
 bun run test:render
 ```
 
-Rendering tests require Blender, FFmpeg and ffprobe. They exercise real CPU renders, OBJ and glTF input, procedural Python modules, multiple shots, camera overrides, AAC passthrough, ALAC conversion, frame recovery and failure handling. To verify GPU access separately on a Metal-capable Mac, run `./asd3d render examples/Studio.asd3d --shot detail --device metal --scale 10 --samples 1 --out ./Studio-check.renders --json` and check the returned `device`.
+Rendering tests require Blender, FFmpeg and ffprobe. They exercise real CPU renders, OBJ and glTF input, procedural Python modules, multiple shots, camera overrides, silent video export, frame recovery and failure handling. To verify GPU access separately on a Metal-capable Mac, run `./asd3d render examples/Studio.asd3d --shot detail --device metal --scale 10 --samples 1 --out ./Studio-check.renders --json` and check the returned `device`.
 
 ## License
 

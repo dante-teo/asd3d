@@ -8,9 +8,11 @@ import { inspect, loadProject } from "./project.ts";
 import { schema } from "./schema.ts";
 import { prune } from "./cache.ts";
 import { render } from "./render.ts";
+import { skills } from "./skills.ts";
 
 const help = `asd3d ${version}   Headless Blender projects
 
+  asd3d skills [topic]    Learn the workflow and explore examples
   asd3d init PROJECT.asd3d [--empty]
   asd3d add PROJECT.asd3d asset ID FILE
   asd3d add PROJECT.asd3d script ID [FILE]
@@ -111,6 +113,11 @@ async function main(args: string[]) {
         seen.add(token.name);
       }
   };
+  if (cmd === "skills") {
+    check(input === undefined ? 1 : 2);
+    const lesson = skills(input);
+    return output(lesson.data, lesson.text);
+  }
   if (cmd === "doctor") {
     check(1);
     const blender = engine(defaultVersion);

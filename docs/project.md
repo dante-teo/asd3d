@@ -54,11 +54,11 @@ Follow a shot back to its inputs with `asd3d inspect Film.asd3d --ref shot:pan`.
 | Scene Python | `asset("lamp")` | Resolve the local model path for a Blender importer |
 | Scene Python | `module("studio").light_room()` | Load the module and call your function |
 
-Use bare IDs with `--shot`, `--scene` and `--from`. Use the kind prefix in manifest references and `--ref`. Only assets and scripts go in `uses`. The shot's scene and optional audio have dedicated fields.
+Use bare IDs with `--shot`, `--scene` and `--from`. Use the kind prefix in manifest references and `--ref`. Only assets and scripts go in `uses`. The shot's scene has a dedicated field.
 
 ## Assets and shared scripts
 
-An asset can be a model, texture, audio file, font, procedural Python builder or another file used in your pipeline.
+An asset can be a model, texture, font, procedural Python builder or another file used in your pipeline.
 
 ```json
 {"id": "lamp", "source": "lamp.glb"}
@@ -102,7 +102,7 @@ An image captures one frame. A script and camera override are optional. The defa
 {"id": "cover", "scene": "scene:room", "type": "image", "frame": 12, "format": "png"}
 ```
 
-A video requires `start` and `end`. At 24 fps, frames 1–48 produce exactly two seconds. Width and height must be even, including inherited defaults. The CLI checks this before creating a video shot. Add an optional `"audio": "asset:foley"` for a managed sound file. The CLI copies M4A audio when ffprobe confirms the first audio stream is AAC. It encodes other inputs to AAC, including when ffprobe is unavailable. Longer audio is trimmed to the video's duration. No looping or automatic mixing is applied.
+A video requires `start` and `end`. At 24 fps, frames 1–48 produce exactly two seconds. Width and height must be even, including inherited defaults. The CLI checks this before creating a video shot. MP4 exports contain a single video stream.
 
 ```json
 {
@@ -125,7 +125,15 @@ for frame, x in [(scene.frame_start, -0.5), (scene.frame_end, 0.5)]:
     camera.keyframe_insert(data_path="location", frame=frame)
 ```
 
-A shot may declare additional `uses`. Its scene, audio and their transitive dependencies are available automatically. An explicit `camera` selects a Blender object by name after both scripts run and overrides timeline camera cuts for the entire shot. Otherwise the worker uses the active camera or a single unambiguous camera.
+A shot may declare additional `uses`. Its scene and its transitive dependencies are available automatically. An explicit `camera` selects a Blender object by name after both scripts run and overrides timeline camera cuts for the entire shot. Otherwise the worker uses the active camera or a single unambiguous camera.
+
+### Migrating older video shots
+
+Remove the `audio` field from each affected `shot.json`. If the asset was only used for the soundtrack, no replacement field is needed.
+
+If Python still calls `asset("sound")`, keep the asset in the package and move its reference into `uses`. For example, a shot with `"audio": "asset:sound"` and `"uses": ["script:lighting"]` should keep both dependencies in `"uses": ["script:lighting", "asset:sound"]`. This makes the file available to Python. The MP4 remains silent.
+
+Run `asd3d validate Film.asd3d` after updating all shots. Validation cannot detect asset lookups in Python, so preview a frame that exercises the affected code if you trust the project.
 
 ### Make another angle
 

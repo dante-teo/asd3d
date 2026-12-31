@@ -16,6 +16,7 @@ import { add, init } from "../src/create.ts";
 import { loadProject, inspect } from "../src/project.ts";
 import { schema } from "../src/schema.ts";
 import { plan } from "../src/render.ts";
+import { guideSections } from "../src/skills.ts";
 
 let dir: string, root: string;
 beforeEach(() => {
@@ -135,7 +136,18 @@ test("manifest validation rejects inconsistent captures", () => {
     expect(() => loadProject(root)).toThrow("shots/turn/shot.json");
   }
   put("shots/turn/shot.json", { ...base, audio: "asset:music" });
-  expect(() => loadProject(root)).toThrow("missing asset:music");
+  expect(() => loadProject(root)).toThrow("audio");
+});
+
+test("a migrated shot keeps explicitly declared assets available to Python", () => {
+  put("assets/sound/asset.json", { id: "sound", source: "sound.wav" });
+  put("assets/sound/sound.wav", "fixture");
+  const shot = loadProject(root).get("shot:turn");
+  put(shot.file, { ...shot.data, uses: ["asset:sound"] });
+  const lib = loadProject(root);
+  const turn = lib.get("shot:turn");
+  if (turn.kind !== "shot") throw new Error();
+  expect(plan(lib, turn.data, {}).paths["asset:sound"]).toBe("assets/sound/sound.wav");
 });
 
 test("image, video and preview plans keep separate files and stable timing", () => {
@@ -407,5 +419,58 @@ test("line separators cannot hide traversal to another resource", () => {
       source: `nested${separator}/../../other/target.py`,
     });
     expect(() => loadProject(root)).toThrow("relative file path");
+  }
+});
+
+test("CRLF guide sections keep their subsections and stop at the next topic", () => {
+  const guide = "# Guide\r\nIntro\r\n## Shots\r\n### Angles\r\nPan\r\n## Other\r\nEnd";
+  expect(guideSections(guide, ["# Guide", "## Shots"])).toEqual([
+    "# Guide\nIntro",
+    "## Shots\n### Angles\nPan",
+  ]);
+});
+
+test("skills lists readable lessons without a project or render tools", () => {
+  const command = [process.execPath, join(import.meta.dir, "../src/cli.ts"), "skills"];
+  const cli = (...args: string[]) =>
+    Bun.spawnSync([...command, ...args], {
+      cwd: dir,
+      env: { ...process.env, ASD3D_BLENDER: "/missing", ASD3D_FFMPEG: "/missing" },
+    });
+  function read(...args: string[]) {
+    const result = cli(...args);
+    expect(result.success).toBeTrue();
+    return result.stdout.toString();
+  }
+
+  const index = read();
+  const { topics }: { topics: { id: string; summary: string }[] } =
+    JSON.parse(read("--json"));
+  const examples: Record<string, string> = {
+    start: "asd3d init Film.asd3d",
+    project: "## How references work",
+    assets: 'asset("lamp")',
+    scenes: "scene.camera = bpy.context.object",
+    shots: "### Make another angle",
+    render: "## CLI results and errors",
+    resume: "### Clearing cached frames",
+  };
+  expect(topics.map(({ id }) => id)).toEqual(Object.keys(examples));
+  for (const { id, summary } of topics) {
+    expect(index).toContain("asd3d skills " + id);
+    const lesson = JSON.parse(read(id, "--json"));
+    expect(lesson).toEqual({
+      id,
+      summary,
+      content: expect.stringContaining("asd3d"),
+    });
+    expect(read(id)).toContain(lesson.content);
+    expect(lesson.content).toContain(examples[id]!);
+  }
+  expect(read("scenes")).toContain("import bpy");
+  for (const args of [["unknown"], ["start", "extra"], ["--all"]]) {
+    const result = cli(...args, "--json");
+    expect(result.success).toBeFalse();
+    expect(JSON.parse(result.stderr.toString()).error).toContain("skills");
   }
 });

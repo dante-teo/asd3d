@@ -1,5 +1,6 @@
 {
   "id": "orbit",
+  "description": "Silent two-second camera orbit around the table.",
   "scene": "scene:table",
   "type": "video",
   "start": 1,

@@ -33,31 +33,17 @@ const json = (file: string, data: unknown) =>
   writeFileSync(file, JSON.stringify(data));
 
 integration(
-  "procedural asset, image, audio, nonzero timeline, frame reuse and failure recovery",
+  "procedural asset, image, silent video, nonzero timeline, frame reuse and failure recovery",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-render-"));
     const root = join(dir, "Project 作品.asd3d");
     try {
       run(cli("init", root));
-      const audio = join(dir, "silent.wav");
-      run([
-        "ffmpeg",
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=r=48000:cl=stereo",
-        "-t",
-        "1",
-        audio,
-      ]);
       const asset = join(dir, "prop.py");
       writeFileSync(
         asset,
         "import bpy\ndef make():\n    bpy.ops.mesh.primitive_cube_add(size=0.2, location=(0,0,1))\n",
       );
-      run(cli("add", root, "asset", "sound", audio));
       run(cli("add", root, "asset", "prop", asset));
       run(cli("add", root, "script", "helper"));
       writeFileSync(
@@ -82,7 +68,6 @@ integration(
         end: 8,
         fps: 8,
         uses: ["script:helper"],
-        audio: "asset:sound",
       });
       writeFileSync(
         join(root, "shots/turn/animate.py"),
@@ -90,7 +75,8 @@ integration(
 from asd3d import module, settings, shot, asset
 import bpy
 assert settings["fps"] == 8 and shot["start"] == 5
-assert bpy.context.scene.frame_end == 8 and asset("sound").is_file()
+assert bpy.context.scene.frame_end == 8
+assert asset("prop").is_file()
 assert bpy.data.objects.get("Cube") is None
 module("helper").build()
 assert bpy.data.objects["Cube"]
@@ -112,15 +98,13 @@ print("Python output should never corrupt JSON")
         width: 128,
         height: 96,
       });
-      expect(probe(turn.path)[0]).toMatchObject({
+      const streams = probe(turn.path);
+      expect(streams).toHaveLength(1);
+      expect(streams[0]).toMatchObject({
         codec_name: "h264",
         nb_frames: "4",
         duration: "0.500000",
         avg_frame_rate: "8/1",
-      });
-      expect(probe(turn.path)[1]).toMatchObject({
-        codec_name: "aac",
-        duration: "0.500000",
       });
       run([
         "ffmpeg",
@@ -187,10 +171,6 @@ print("Python output should never corrupt JSON")
         "raise RuntimeError('intentional shot failure')",
       );
       expect(run(resume, true)).toContain("intentional shot failure");
-      writeFileSync(join(root, "assets/sound/silent.wav"), "broken audio");
-      const failure = JSON.parse(run(resume, true)).error;
-      expect(failure).toContain("silent.wav");
-      expect(failure).not.toContain("intentional shot failure");
       expect(readFileSync(turn.path)).toEqual(original);
       expect(statSync(frame).mtimeMs).toBe(time);
       expect(existsSync(join(root, "scripts/helper/__pycache__"))).toBeFalse();
@@ -325,37 +305,6 @@ scene.timeline_markers.new("Switch", frame=2).camera = other
       const automatic = pixels();
       expect(pixels("Cut")).toBe(automatic);
       expect(pixels("Hero")).not.toBe(automatic);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-  120000,
-);
-
-integration(
-  "M4A audio copies AAC packets and transcodes ALAC to AAC",
-  () => {
-    const dir = mkdtempSync(join(tmpdir(), "asd3d-audio-"));
-    const root = join(dir, "Audio.asd3d");
-    try {
-      run(cli("init", root));
-      for (const codec of ["aac", "alac"]) {
-        const file = join(dir, codec + ".m4a");
-        run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-          "anoisesrc=sample_rate=48000:seed=1:duration=0.5", "-c:a", codec, file]);
-        run(cli("add", root, "asset", codec, file));
-        json(join(root, "shots/turn/shot.json"), {
-          id: "turn", scene: "scene:studio", type: "video", audio: "asset:" + codec,
-          start: 1, end: 2, fps: 4, width: 64, height: 48, samples: 1, device: "cpu",
-        });
-        const [movie] = JSON.parse(run(cli("render", root, "--shot", "turn")));
-        expect(probe(movie.path)[1].codec_name).toBe("aac");
-        if (codec === "aac") {
-          const packets = (input: string) => run(["ffmpeg", "-v", "error", "-i", input,
-            "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-"]);
-          expect(packets(movie.path)).toBe(packets(file));
-        }
-      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
