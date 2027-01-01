@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-export const protocol = 3;
+export const protocol = 4;
 
 export function probe(executable: string): "cpu" | "metal" {
   const result = Bun.spawnSync([executable], {

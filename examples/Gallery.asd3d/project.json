@@ -1,5 +1,5 @@
 {
   "version": 2,
   "name": "Gallery",
-  "defaults": { "width": 960, "height": 540, "samples": 16, "fps": 24, "engine": "eevee" }
+  "defaults": { "width": 960, "height": 540, "samples": 16, "fps": 24, "engine": "annabelle" }
 }

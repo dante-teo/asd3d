@@ -12,7 +12,7 @@ endforeach()
 set(WITH_CYCLES ON CACHE BOOL "" FORCE)
 set(PYTHON_EXECUTABLE "/usr/bin/false" CACHE FILEPATH "" FORCE)
 
-# Keep Metal available for EEVEE. The overlay supplies only offscreen GHOST.
+# Keep Metal available for Annabelle. The overlay supplies only offscreen GHOST.
 set(WITH_HEADLESS OFF CACHE BOOL "" FORCE)
 set(WITH_METAL_BACKEND ON CACHE BOOL "" FORCE)
 set(WITH_CODEC_FFMPEG ON CACHE BOOL "" FORCE)

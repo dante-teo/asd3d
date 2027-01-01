@@ -439,7 +439,7 @@ integration(
         expect(object("sticker").bounds.size[1]).toBeGreaterThan(0.03);
         expect(object("badge").bounds.size[0]).toBeGreaterThan(0.99);
         for (const engine of process.env.ASD3D_REQUIRE_METAL
-          ? ["cycles", "eevee"]
+          ? ["cycles", "annabelle"]
           : ["cycles"]) {
           const [render] = cli(
             "render",
@@ -910,4 +910,88 @@ integration(
     );
   },
   30000,
+);
+
+integration(
+  "Annabelle reuses unchanged inputs across native resets and notices same-size texture edits",
+  () => {
+    if (cli("doctor").renderer.device !== "metal") return;
+    const png = (r: number, b: number) => {
+      const image = new PNG({ width: 2, height: 2 });
+      for (let i = 0; i < 16; i += 4) image.data.set([r, 0, b, 255], i);
+      return PNG.sync.write(image, { deflateLevel: 0 });
+    };
+    const red = png(255, 0),
+      blue = png(0, 255);
+    expect(red.length).toBe(blue.length);
+    fixture(
+      `
+      import { scene } from "../../asd3d.ts"
+      import { writeFileSync } from "node:fs"
+      export default scene(({frame,asset})=>{
+        // A generated texture producer replaces a file between native reads.
+        writeFileSync(asset("paint"),Buffer.from(frame===5 ? "${blue.toString("base64")}" : "${red.toString("base64")}", "base64"))
+        return {
+          main:{camera:[0,-5,0],ortho:2},
+          sky:{world:"#000",strength:0},
+          card:{mesh:[[-1,0,-1],[1,0,-1],[0,0,1]],faces:[[0,1,2]],
+            uv:[[0,0],[1,0],[.5,1]],material:{texture:"paint",emission:2}},
+          reset:{native:async b=>{await b.get("scene.frame_current")}}
+        }
+      })
+      `,
+      (root, dir) => {
+        const folder = join(root, "assets/paint");
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(
+          join(folder, "asset.json"),
+          JSON.stringify({ id: "paint", source: "card.png" }),
+        );
+        writeFileSync(join(folder, "card.png"), red);
+        writeFileSync(
+          join(root, "scenes/studio/scene.json"),
+          JSON.stringify({
+            id: "studio",
+            script: "setup.ts",
+            uses: ["asset:paint"],
+          }),
+        );
+        const run = Bun.spawnSync(
+          [
+            process.execPath,
+            "src/cli.ts",
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--engine",
+            "annabelle",
+            "--device",
+            "metal",
+            "--sequence",
+            "--verbose",
+            "--json",
+            "--out",
+            join(dir, "frames"),
+          ],
+          { env: { ...process.env, ASD3D_GPU_PROFILE: "buffers" } },
+        );
+        const log = run.stderr.toString();
+        if (!run.success) throw Error(log);
+        const [{ path }] = JSON.parse(run.stdout.toString());
+        const card = (f: number) =>
+          PNG.sync.read(readFileSync(join(path, "000000" + f + ".png"))).data;
+        const first = card(3),
+          last = card(5);
+        expect(card(4).equals(first)).toBeTrue();
+        const center = (32 * 96 + 48) * 4;
+        expect(first[center]).toBeGreaterThan(180);
+        expect(last[center + 2]).toBeGreaterThan(180);
+        expect(last[center]).toBeLessThan(10);
+        expect(log).toContain("ASD_TEXTURE hit");
+        expect(log).toMatch(/ASD_BLAS 1 \d+ 1/);
+      },
+    );
+  },
+  60000,
 );

@@ -218,7 +218,7 @@ export async function bakeLightmap(
   return frozen;
 }
 
-// EEVEE only needs one texture fetch for the baked surface. Keep live lights
+// Annabelle only needs one texture fetch for the baked surface. Keep live lights
 // available to actors, transparent objects and any new shot-specific geometry.
 export function restoreLighting(cache: LightCache, commands: Command[]) {
   const { atlas, directory } = cache;

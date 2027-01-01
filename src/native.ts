@@ -370,7 +370,7 @@ export async function nativeSession(
       const lines = (partial + text).split("\n");
       partial = lines.pop()!;
       for (const line of lines) {
-        const active = /^ASD3D_BACKEND (cycles|eevee) (cpu|metal) (.+)$/.exec(
+        const active = /^ASD3D_BACKEND (cycles|annabelle) (cpu|metal) (.+)$/.exec(
           line,
         );
         if (active)

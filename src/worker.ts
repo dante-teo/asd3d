@@ -551,6 +551,7 @@ async function renderFrames(context: Context) {
     ];
     const render = {
       render: Math.floor(frame),
+      bakedLighting: !!lighting,
       subframe: frame % 1,
       camera,
       alpha: (!job.video || !!preview) && format !== "JPEG",
@@ -637,11 +638,11 @@ async function renderFrames(context: Context) {
             {
               code: "double-lighting",
               message:
-                "Cycles live bounce may duplicate the baked indirect pass. Use EEVEE or omit --baked.",
+                "Cycles live bounce may duplicate the baked indirect pass. Use Annabelle or omit --baked.",
             },
           ]
         : [],
-    engine: engine === "eevee" ? "EEVEE" : "Cycles",
+    engine: engine === "cycles" ? "Cycles" : "Annabelle",
     version: renderer.version,
   };
 }

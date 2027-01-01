@@ -43,6 +43,10 @@
 #include "WM_types.hh"
 
 namespace blender {
+// One synchronous job stream per process. EEVEE runs on render threads.
+namespace eevee {
+bool has_baked_lighting = false;
+}
 void asd_set_sequence(Render *);
 bool asd_has_metal();
 void asd_new_scene(bContext *);
@@ -1270,8 +1274,15 @@ struct Bridge {
         }
       }
       RE_SetReports(re, &reports.list);
-      RE_RenderFrame(re, main, scene, nullptr, nullptr, cmd.at("render").get<int>(),
-                     cmd.value("subframe", 0.0f), true);
+      {
+        struct ResetMode {
+          ~ResetMode() { eevee::has_baked_lighting = false; }
+        } reset;
+        // A baked atlas already contains indirect light.
+        eevee::has_baked_lighting = cmd.value("bakedLighting", false);
+        RE_RenderFrame(re, main, scene, nullptr, nullptr, cmd.at("render").get<int>(),
+                       cmd.value("subframe", 0.0f), true);
+      }
       RE_SetReports(re, nullptr);
       if (!sequence) RE_FreeRender(re);
       reports.check();
@@ -1287,7 +1298,7 @@ struct Bridge {
       }
       if (hardware.empty())
         throw runtime_error("Native renderer did not use the requested device");
-      std::cout << "ASD3D_BACKEND " << (cycles ? "cycles" : "eevee") << " "
+      std::cout << "ASD3D_BACKEND " << (cycles ? "cycles" : "annabelle") << " "
                 << (metal ? "metal" : "cpu") << " " << hardware << std::endl;
     }
     else
@@ -1297,8 +1308,12 @@ struct Bridge {
 };
 }  // namespace
 
+void asd_clear_decoded_textures();
 int asd_run(bContext *C, const char *request)
 {
+  struct TextureLifetime {
+    ~TextureLifetime() { asd_clear_decoded_textures(); }
+  } textures;
   try {
     if (string(request) == "probe") {
       std::cout << "ASD3D_NATIVE_V" << ASD3D_NATIVE_PROTOCOL << " "

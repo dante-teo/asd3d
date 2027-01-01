@@ -31,7 +31,7 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 - Build reusable assets, scenes and shots in one portable `.asd3d` package.
 - Check framing, visibility and motion, then preview multiple cameras and frame sizes.
-- Render with Cycles on CPU or Metal, or EEVEE on Metal. Use native Mantaflow for simulations.
+- Render with Cycles on CPU or Metal, or Annabelle on Metal. Use native Mantaflow for simulations.
 - Export stills, silent MP4s or numbered PNGs with verifiable manifests.
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.

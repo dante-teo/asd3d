@@ -465,7 +465,7 @@ export type Frame = {
   width: number;
   height: number;
   samples: number;
-  engine: "cycles" | "eevee";
+  engine: "cycles" | "annabelle";
   device: "auto" | "metal" | "cpu";
   id: string;
   params: Record<string, unknown>;

@@ -31,12 +31,13 @@ const common = {
     .array(z.string().regex(new RegExp(`^(?:asset|script):${idPattern}$`)))
     .optional(),
 };
+export const renderEngine = z.enum(["cycles", "annabelle"]);
 const settings = {
   width: z.int().min(4).max(65536).optional(),
   height: z.int().min(4).max(65536).optional(),
   fps: z.int().min(1).max(32767).optional(),
   samples: z.int().min(1).max(maxSamples).optional(),
-  engine: z.enum(["cycles", "eevee"]).optional(),
+  engine: renderEngine.optional(),
   device: z.enum(["auto", "cpu", "metal"]).optional(),
 };
 const capture = {

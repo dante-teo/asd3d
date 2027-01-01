@@ -1,6 +1,6 @@
 # Native engine
 
-TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), its Cycles and EEVEE renderers and its native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
+TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), Cycles and [Annabelle](annabelle.md), ASD3D’s successor to EEVEE, and its native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
 
 ## Build on Apple silicon
 
@@ -53,11 +53,89 @@ Preserve any local work before cleaning the checkout. Put intentional Blender ch
 
 Run `bun run engine check` to compare the lock with the newest stable upstream tag. Only `bun run engine upgrade` writes a new candidate to `engine/upstream.lock.json`. Both reject moved tags and older versions. Review the overlay against the new source, run sync and build, then rebuild both CLI executables and run the verification steps below. The application version is independent of the engine pin.
 
+### Start with the upstream diff
+
+Compare the candidate with the revision we actually use or last reviewed. This covers skipped releases too. Save the diff summary in the upgrade review with the candidate SHA, promising changes, costs, and the shots that exercise them. Keep the initial review separate from changing the build pin.
+
+The commands below use a disposable Git repository under `.build`. Set `target` to the published tag or full commit. Choose one source block at a time. Comparing the endpoint trees works with shallow fetches and does not require a merge base, a working tree or LFS assets.
+
+```sh
+# Blender
+repo=https://github.com/blender/blender.git
+base=$(bun -p "require('./engine/upstream.lock.json').commit")
+review=.build/review-blender
+
+# For Tambora use these three assignments instead
+# repo=https://github.com/ZDisket/Tambora.git
+# base=833a8b4cbf1f086aac57646111deaba7e10e50c9
+# review=.build/review-tambora
+
+: "${target:?Set target to a release tag or full commit first}"
+git init --bare -q "$review"
+git -C "$review" fetch --depth=1 --no-tags "$repo" "$base" &&
+git -C "$review" fetch --depth=1 --no-tags "$repo" "$target" &&
+candidate=$(git -C "$review" rev-parse 'FETCH_HEAD^{commit}') &&
+echo "$candidate" &&
+git -C "$review" diff --stat "$base" "$candidate"
+# Inspect selected paths from the summary, for example on Blender
+git -C "$review" diff "$base" "$candidate" -- intern/cycles/device/metal
+```
+
+| Diff area | Adoption decision |
+| --- | --- |
+| Blender `intern/cycles/{integrator,kernel,device/metal,scene}` | Prefer taking compatible improvements through the Blender pin. Review affected RNA defaults, passes, denoising, Metal kernels and staging against our Cycles bridge. Check CPU and Metal. |
+| Blender `source/blender/draw/engines/eevee`, `gpu/metal`, draw cache and render pipeline | Check for fixes that replace local edits, changes to the assumptions below and new opportunities for Annabelle. Inspect the actual shader and host changes together. |
+| Tambora `src/{render,scene,core}` and `shaders/{passes,lib,shared}` | Trace useful changes from scheduling and resource lifetime through the shader. Evaluate the idea separately for Cycles path tracing and Annabelle's raster and secondary lighting passes. Check reuse rights before copying code. |
+
+Record the last reviewed Tambora SHA here after reviewing the complete interval. Keep the historical design citations pinned to what was studied. For a deferred item, save the originating commit and reason so it remains discoverable. A review can end with no code changes.
+
+### Annabelle upgrade checklist
+
+Keep Blender and its Apple libraries pinned together. Treat Tambora as a research reference. Neither a Tambora checkout nor its SDK is needed to build or test ASD3D. The [design notes](annabelle.md#research-and-design-choices) map the reviewed Tambora revision to the corresponding passes.
+
+1. Before changing the lock or the overlay, save a baseline with the commands below. Keep the approved build, source revision, PNGs, manifests and timing receipts together. Use a fresh directory for each trial.
+2. For Blender, run `bun run engine upgrade`, then `bun run engine checkout` and `bun run engine overlay`. The last command tries the actual patches in memory against the clean pin, before downloading the Apple libraries or compiling. It checks source anchors and two shadow shader assumptions. It cannot validate GPU execution. Review upstream changes to the areas below even when it passes. Compare the old and new checkouts directly if the shallow clones lack history.
+3. Keep headless pruning in [lean.ts](native/lean.ts). Compose edits to shared EEVEE files in its `renderPipeline` function. Keep renderer hooks in [overlay.ts](native/annabelle/overlay.ts), substantive code in the adjacent C++, BSL and Metal files, and profiling in [profile.ts](native/annabelle/profile.ts). Use [edits](native/annabelle/edits.ts) for exact single replacements. When upstream covers a local change, test removing that change before adapting it.
+4. For a Tambora idea, record the commit and relevant source in the design notes. Port one change at a time with the Blender pin held fixed. Check synchronization, precision and history assumptions on Metal. For example, cross-frame lighting reuse must survive cuts, isolated frames and resume. Compare against the approved build before combining changes.
+5. Run `bun run engine sync` for a new pin, then `bun run engine build`, `./asd3d doctor --json` and the verification steps below. Check the selected binary and Apple GPU. Repeat the sequence checks with the candidate. Keep the previous build available until regressions are understood.
+
+| Upstream area | What to inspect when it changes |
+| --- | --- |
+| EEVEE instance, view, shader registry and deferred pipeline | Sync and motion-blur resets, shader group bits, binding slots, G-buffer closures, screen tracing, split radiance and combined-pass eligibility. Check transmission, separate passes and probe baking. |
+| Draw cache, mesh position extraction and Metal ray tracing | Position stride, ordered triangle indices, instance masks, buffer ownership and GPU completion before sharing a structure. Compare deformed and isolated frames. |
+| Shadow tile finalization, opaque usage and Metal shader translation | Count all requested views before limiting the batch. SIMD coalescing assumes an identical usage bit for a shared tile. Check empty and overflowing batches. |
+| Deferred image loading and ImBuf | Decode flags, color space, copy-on-write and teardown. Replacing a same-size texture must change the next frame. |
+| Render pipeline, bridge and worker | Time the same native interval, including readback. Keep preparation, saving and publication separate. Check protocol, frame order, camera cuts, resume and persistent versus isolated rendering. |
+
+### Short upgrade comparisons
+
+The [runner](compare-renderers.ts) resolves the Blender pin from each CLI's own checkout. The [budget checker](annabelle-budget.ts) and the three-engine comparison share [receipt and pixel validation](render-receipt.ts). Keep output paths intact when replaying saved measurements. New stills get a checksum after timing ends. Older stills may have no checksum or input hash.
+
+Use the tracked Gallery close-up and Studio orbit. These use the current CLI and require no historical checkout. The dash occupies the unused EEVEE CLI argument. Run the first two commands before upgrading and the next two after staging. Keep the same project files, host, power conditions and settings. Run serially with no other GPU work.
+
+```sh
+out=.build/upgrade-01
+bun engine/compare-renderers.ts "$out/before/gallery" - examples/Gallery.asd3d close annabelle
+bun engine/compare-renderers.ts "$out/before/studio" - examples/Studio.asd3d orbit annabelle
+
+bun engine/compare-renderers.ts "$out/after/gallery" - examples/Gallery.asd3d close annabelle
+bun engine/compare-renderers.ts "$out/after/studio" - examples/Studio.asd3d orbit annabelle
+for shot in gallery studio; do
+  bun engine/annabelle-budget.ts "$out/after/$shot" "$out/before/$shot/annabelle.json" || exit 1
+done
+```
+
+For a Cycles change use separate before and after directories, replace the final engine argument with `cycles` and pass the earlier `cycles.json` to the same checker. Compare Metal with Metal. Use the CPU smoke test below for CPU coverage. For stochastic changes, inspect differences against a fixed reference before accepting a new baseline.
+
+The two-argument check requires separate complete sequences, matching shot dependency hashes, settings and hardware, ordered fresh frames and valid PNG checksums. It writes `budget.json` and `frames.csv`. Both native and total elapsed time must stay within the baseline. Inspect first-frame cost, warm p95 and sampled RSS too. Repeat noisy results in reversed order and retain both trials. Use the [frozen EEVEE checks](annabelle-performance.md#reproduction) separately when that baseline is available.
+
+For a behavior-preserving upgrade, flag any alpha change, RGB error over two 8-bit levels, or worst-frame RGB or adjacent-frame change RMSE above 0.02 levels. These review thresholds allow localized rounding noise observed on M1 Max. A flag requires inspection. Review motion at full size and check the worst frame and its neighbor. For intended lighting changes, compare both builds with a fixed Cycles reference before approving new baseline images. Use a short focused shot for the affected effect if the two tracked sequences lack coverage.
+
 ## Source and build outputs
 
 - `sync` checks out the pinned upstream commit under `.build/sources/<tag>`, initializes the matching Apple library submodule and fetches LFS inputs. Python library objects are excluded. The upstream repository itself includes unused source for platforms and modules that are excluded from this build.
 - [build.ts](native/build.ts) makes a disposable build tree under `.build/native-src-<tag>`. The source checkout remains unchanged. Every overlay edit is derived from the original pinned file. The native Blender and standalone Mantaflow build directories are `.build/native-<tag>` and `.build/mantaflow-<tag>`.
-- [headless.cmake](headless.cmake) selects render backends. [lean.ts](native/lean.ts) edits CMake dependencies, source lists, shader generation, RNA and mixed implementation files before configuration. [offscreen.mm](native/offscreen.mm) creates Metal contexts for EEVEE and shader workers. Cycles supports CPU and Metal. Neither engine needs a desktop window.
+- [headless.cmake](headless.cmake) selects render backends. [lean.ts](native/lean.ts) edits CMake dependencies, source lists, shader generation, RNA and mixed implementation files before configuration. [offscreen.mm](native/offscreen.mm) creates Metal contexts for Annabelle and shader workers. Cycles supports CPU and Metal. Neither engine needs a desktop window.
 - [discover.ts](native/discover.ts) registers Blender nodes at build time. [cycles.cpp](native/cycles.cpp), [settings.inc](native/settings.inc) and [passes.inc](native/passes.inc) register the native Cycles render engine, RNA properties and render passes. Review settings, pass names and device selection against the pinned source on version updates.
 - [stage.ts](native/stage.ts) follows dylib dependencies from the renderer, Mantaflow and dynamically loaded CPU and Metal denoisers. Staging and the audit share [bundle checks](bundle.ts). Staging and the CLI use the same [probe and protocol version](native/protocol.ts), which the build passes to the bridge. Preserve bundled license notices. The Cycles resource path contains shader and kernel sources for the Metal compiler.
 
@@ -69,7 +147,7 @@ The executable accepts only the ASD3D job channel. [runtime.inc](native/runtime.
 | --- | --- |
 | DNA, RNA, kernel and dependency graph | Typed data, animation evaluation, constraints, rigging, modifiers and simulation |
 | BMesh, geometry nodes and selected editor functions | Topology, UVs, weights, material slots, keying, import and baking |
-| Render pipeline, draw manager, GPU and compositor | EEVEE, Grease Pencil, shader compilation, passes and final image composition |
+| Render pipeline, draw manager, GPU and compositor | Annabelle, Grease Pencil, shader compilation, passes and final image composition |
 | Cycles and denoising devices | Path tracing, texture and lighting bakes |
 | Image, font, movie and asset IO | Text geometry, textures, sequences, color management and asset decoding |
 | Mantaflow and OpenVDB | Fluid kernels, density grids and cached simulation playback |
@@ -90,7 +168,7 @@ For upgrades, review each source slice against the pinned checkout. Unchanged ov
 
 [jobs.ts](../src/jobs.ts) resolves project settings, selects the device and runs each trusted shot or bake in a fresh Bun process. [worker.ts](../src/worker.ts) dispatches frame rendering, Cycles baking or simulation. [render.ts](../src/render.ts) owns video resume and output publication. [bakes.ts](../src/bakes.ts) publishes complete bake generations and checks them on playback. The worker compiles each frame into native instructions. [bridge.cc](native/bridge.cc) executes them through Blender's native reflection system (RNA), operators and dependency graph. [mesh.cc](native/mesh.cc) dispatches typed selections and arguments to the native BMesh operator registry. Native callbacks can submit more instructions and await queries over a private stdin/stdout stream. A shot keeps its native process open. [incremental.ts](../src/incremental.ts) groups compiled commands by stable object ID, compares immutable signatures and hashes each binary payload. The first frame builds the scene. Compatible frames send changed properties and geometry. The bridge holds the render context and Cycles session until release. The build overlay refreshes the small pipeline graph separately from the persistent engine graph. The engine exits with the shot.
 
-A native read flushes a complete isolated frame before answering. Unsupported operations and incompatible command streams also use full construction. The compiler separates rig setup, user callbacks and camera direction. The private V3 reset command releases the render context, replaces Blender Main and discards old handles. Rebuild the engine and CLI together when changing this protocol.
+A native read flushes a complete isolated frame before answering. Unsupported operations and incompatible command streams also use full construction. The compiler separates rig setup, user callbacks and camera direction. The private reset command releases the render context, replaces Blender Main and discards old handles. Rebuild the engine and CLI together when changing this protocol.
 
 ### Frame update invariants
 
@@ -134,29 +212,39 @@ bun run engine build
 ASD3D_INTEGRATION=1 bun test tests/render.test.ts -t 'native build, runtime'
 ```
 
-Run the complete checks before publishing a build.
+For a quick check of the two renderer fixes, run these focused tests. The [visibility test](../tests/render.test.ts) animates a panel through both ray types, diffuse only, glossy only, neither and back to both. Run it with Metal available. The [PNG test](../tests/review.test.ts) checks that invalid metadata with a valid CRC leaves the last verified frame and receipt intact.
+
+```sh
+./asd3d doctor --json
+ASD3D_INTEGRATION=1 bun test tests/render.test.ts -t 'independent diffuse and glossy visibility'
+bun test tests/review.test.ts -t 'malformed RGB metadata'
+```
+
+Confirm that `renderer.device` is `metal` in the doctor output. The focused visibility test returns early on CPU. For [frame publication](../src/delivery.ts), keep the native RGB checks consistent with the decoder used on resume. Before renaming a frame, the fast path checks chunk CRCs, requires four bytes for `gAMA` and six for RGB `tRNS` when present, and inflates every scanline. The freshly published sequence check relies on that validation and compares hashes. Standalone sequence verification decodes the PNGs again.
+
+Run the complete checks before publishing a build. On a Metal host, `test:metal` runs `test:render` with GPU access required. On a CPU-only host, use `bun run test:render` and verify the GPU paths separately before release.
 
 ```sh
 bun engine/audit.ts
 bun run check
 bun run test
-bun run test:render
 bun run test:metal
+bun run test:live
 ./asd3d native describe scene.render.engine
 ./asd3d render examples/Studio.asd3d --shot poster --engine cycles --device cpu --out .build/cpu
 ./asd3d render examples/Studio.asd3d --shot poster --engine cycles --device metal --out .build/metal
-./asd3d render examples/Fluids.asd3d --shot poster --engine eevee --out .build/eevee
+./asd3d render examples/Fluids.asd3d --shot poster --engine annabelle --out .build/annabelle
 ```
 
 Test the installed commands together to check reuse across processes. The following commands write outside the source packages.
 
 ```sh
 dist/asd3d-standalone bake examples/Gallery.asd3d --scene hall --device metal --out .build/bakes --json
-dist/asd3d render examples/Gallery.asd3d --all --baked --bakes .build/bakes --engine eevee --device metal --out .build/review --json
+dist/asd3d render examples/Gallery.asd3d --all --baked --bakes .build/bakes --engine annabelle --device metal --out .build/review --json
 dist/asd3d bake examples/Fluids.asd3d --shot flow --out .build/bakes --json
 dist/asd3d-standalone render examples/Fluids.asd3d --shot flow --frame 26 --sim-cache --bakes .build/bakes --engine cycles --device metal --out .build/review --json
 ```
 
 Check that the gallery shots report the same `lightmap` path and the fluid frame reports the simulation directory from the shot bake. With `--verbose`, the native engine reports `ASD3D_BACKEND` for each render or bake using the device selected inside the renderer. Engine discovery lists registrations. An operator's availability depends on the active mode, selection, context and build features. Test the relevant path with a real scene when adding coverage.
 
-Render tests need ffprobe. When no GPU is accessible they check the EEVEE error path. Run the tests again with GPU access to verify actual EEVEE and Metal Cycles renders. The workspace digest includes both native binaries. After changing the lock, sync and build again, inspect the staged tree, run the tests and compare representative images and animation frames.
+Render tests need ffprobe. When no GPU is accessible they check the Annabelle error path. Run the tests again with GPU access to verify actual Annabelle and Metal Cycles renders. The workspace digest includes both native binaries. After changing the lock, sync and build again, inspect the staged tree, run the tests and compare representative images and animation frames.

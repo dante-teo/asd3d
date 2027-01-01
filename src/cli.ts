@@ -5,7 +5,7 @@ import { version } from "../package.json";
 import { add, init } from "./create.ts";
 import { engine, ffmpeg } from "./engine.ts";
 import { inspect, loadProject } from "./project.ts";
-import { maxFrame, maxSamples, schema } from "./schema.ts";
+import { maxFrame, maxSamples, renderEngine, schema } from "./schema.ts";
 import { prune } from "./cache.ts";
 import { bakePasses } from "../runtime/asd3d.ts";
 import { bake } from "./bakes.ts";
@@ -75,7 +75,7 @@ Render options
   --depth 8|16        PNG bit depth
   --manifest          Write a timing and integrity report beside the output
   --scale PERCENT     Preview at 1–100% resolution
-  --engine ENGINE     cycles (default) or eevee (requires Metal)
+  --engine ENGINE     cycles (default) or annabelle (Metal)
   --device DEVICE     auto (Metal if available), cpu or metal
   --baked             Reuse static Cycles scene lighting
   --sim-cache         Reuse a baked simulation for the shot
@@ -320,7 +320,7 @@ async function main(args: string[]) {
     device: z.enum(["auto", "cpu", "metal"]).optional().parse(v.device),
   });
   const renderOptions = () => ({
-    engine: z.enum(["cycles", "eevee"]).optional().parse(v.engine),
+    engine: renderEngine.optional().parse(v.engine),
     baked: v.baked,
     bakes: v.bakes,
     simCache: v["sim-cache"],

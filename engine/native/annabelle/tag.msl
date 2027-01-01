@@ -1,0 +1,14 @@
+// The opaque tag kernel only ORs SHADOW_IS_USED. Elect the first active
+// lane for its address, keeping every lane that references another tile.
+// No assumption about SIMD width or about all lanes being active.
+#pragma blender dead_code_elimination off
+inline void annabelleMark(device uint &word, uint bits)
+{
+  ulong address = reinterpret_cast<ulong>(&word);
+  uint2 first = simd_broadcast_first(as_type<uint2>(address));
+  if (simd_is_first() || any(as_type<uint2>(address) != first)) {
+    atomic_fetch_or_explicit((device atomic_uint *)&word, bits, memory_order_relaxed);
+  }
+}
+#define atomicOr annabelleMark
+#pragma blender dead_code_elimination on

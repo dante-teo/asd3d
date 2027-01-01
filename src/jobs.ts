@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { type Library, source } from "./project.ts";
 import { settingsFor, type Shot } from "./schema.ts";
 import { type engine, run, standalone } from "./engine.ts";
-import type { BakePass } from "../runtime/asd3d.ts";
+import type { BakePass, Frame } from "../runtime/asd3d.ts";
 import type { Atlas, LightingPass, LightCache } from "./lighting.ts";
 export interface Options {
   out?: string;
   frame?: number;
   scale?: number;
   samples?: number;
-  engine?: "cycles" | "eevee";
+  engine?: Frame["engine"];
   device?: "auto" | "cpu" | "metal";
   resume?: boolean;
   sequence?: boolean;
@@ -48,8 +48,8 @@ export function plan(
   const settings = settingsFor(lib.project, shot);
   if (opts.engine) settings.engine = opts.engine;
   if (opts.device) settings.device = opts.device;
-  if (settings.engine === "eevee" && settings.device === "cpu")
-    throw new Error("EEVEE requires Metal. Choose --device auto or metal.");
+  if (settings.engine === "annabelle" && settings.device === "cpu")
+    throw new Error("Annabelle requires Metal. Choose --device auto or metal.");
   if (opts.samples) settings.samples = opts.samples;
   if (opts.scale) {
     const step = shot.type === "video" ? 2 : 1;
@@ -155,8 +155,8 @@ export function selectDevice(
   if (job.bake?.kind === "simulation") return "cpu";
   const { device, engine } = job.settings;
   const selected = device === "auto" ? available : device;
-  if (engine === "eevee" && selected !== "metal")
-    throw Error("EEVEE needs a Metal graphics device. No device is available.");
+  if (engine === "annabelle" && selected !== "metal")
+    throw Error("Annabelle needs a Metal graphics device. No device is available.");
   if (selected === "metal" && available !== "metal")
     throw Error("Metal unavailable");
   return selected;

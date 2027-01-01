@@ -3,7 +3,7 @@
   <h1>asd3d</h1>
   <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
   <p><strong>セットは一度組むだけ。キャンペーン全体を TypeScript で撮影。</strong></p>
-  <p>Apple シリコン搭載 Mac で Blender の Cycles と EEVEE を使って 3D 静止画やアニメーションを制作できるオープンソースの TypeScript CLI です。</p>
+  <p>Apple シリコン搭載 Mac で Blender の Cycles と Annabelle を使って 3D 静止画やアニメーションを制作できるオープンソースの TypeScript CLI です。</p>
   <p><a href="#はじめてのレンダリング">クイックスタート</a> · <a href="#ショットリスト">Eclipse 制作例</a> · <a href="#ai-エージェント">AI エージェント</a> · <a href="docs/project.md">プロジェクトガイド（英語）</a> · <a href="#よくある質問">よくある質問</a> · <a href="docs/workflow.md">作業ガイド</a></p>
 </div>
 
@@ -16,7 +16,7 @@
   <sub><strong>ECLIPSE</strong> · <a href="examples/Eclipse.asd3d/shots/poster">オリジナル</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/polar">Polar</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/detail">マクロ</a> · asd3d と Cycles で CPU レンダリング</sub>
 </p>
 
-**asd3d は、Apple シリコン搭載 Mac で 3D 写真やアニメーションを制作するコマンドラインツールです。** シーン内のオブジェクトに名前を付け、ショットごとに変更点を記述し、Blender の Cycles または EEVEE でレンダリングします。TypeScript は Bun が実行し、ネイティブレンダラーに Python 環境は不要です。
+**asd3d は、Apple シリコン搭載 Mac で 3D 写真やアニメーションを制作するコマンドラインツールです。** シーン内のオブジェクトに名前を付け、ショットごとに変更点を記述し、Blender の Cycles または Annabelle でレンダリングします。TypeScript は Bun が実行し、ネイティブレンダラーに Python 環境は不要です。
 
 モデル、照明、カメラワーク、ショットリストをひとつの `.asd3d` フォルダに保存します。フォルダごと共同制作者に渡したり、照明の変更を Git で確認したり、特定のショットだけ別のレンズを試すよう AI エージェントに頼んだりできます。
 
@@ -207,7 +207,7 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 
 ### GPU や AI サービスは必要ですか？
 
-Apple シリコン搭載 Mac では、Cycles は CPU と Metal のどちらでも動作します。EEVEE には Metal が必要です。`asd3d doctor --json` で環境を確認できます。ツールをインストールし、アセットをローカルに用意すれば、レンダリングもドキュメントの検索もオフラインで行えます。AI サービスのアカウントや API キーは不要です。
+Apple シリコン搭載 Mac では、Cycles は CPU と Metal のどちらでも動作します。Annabelle には Metal が必要です。`asd3d doctor --json` で環境を確認できます。ツールをインストールし、アセットをローカルに用意すれば、レンダリングもドキュメントの検索もオフラインで行えます。AI サービスのアカウントや API キーは不要です。
 
 ### 背景が透明な商品画像や、動画編集用の素材を書き出せますか？
 
@@ -216,7 +216,7 @@ Apple シリコン搭載 Mac では、Cycles は CPU と Metal のどちらで�
 ## その他の制作例
 
 - [Studio](examples/Studio.asd3d) では商品モデルと照明を複数のカットで共有します。共有アセットを編集する前に[依存関係を確認](docs/project.md#how-references-work)しましょう。
-- [Gallery](examples/Gallery.asd3d) では Cycles で[セットの照明をベイク](docs/project.md#bake-with-cycles-shoot-with-eevee)し、複数の EEVEE ショットで再利用します。Cycles は CPU と Metal に対応し、EEVEE には Metal が必要です。
+- [Gallery](examples/Gallery.asd3d) では Cycles で[セットの照明をベイク](docs/project.md#bake-with-cycles-shoot-with-annabelle)し、複数の Annabelle ショットで再利用します。Cycles は CPU と Metal に対応し、Annabelle には Metal が必要です。
 - [Fluids](examples/Fluids.asd3d) では TypeScript から [Mantaflow](docs/project.md#physics-and-volumes) を操作し、炎、煙、水の流れをシミュレーションします。
 
 ## ソースからビルド

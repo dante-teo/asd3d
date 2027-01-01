@@ -120,7 +120,7 @@ export function renderSettings({
   fps,
 }: Pick<Frame, "engine" | "width" | "height" | "fps">) {
   return {
-    engine: engine === "eevee" ? "BLENDER_EEVEE" : "CYCLES",
+    engine: engine === "annabelle" ? "BLENDER_EEVEE" : "CYCLES",
     resolution_x: width,
     resolution_y: height,
     resolution_percentage: 100,
@@ -132,7 +132,7 @@ export function sampleCommand(
   engine: Frame["engine"],
   samples: number,
 ): Command {
-  return engine === "eevee"
+  return engine === "annabelle"
     ? { set: "scene.eevee", args: { taa_render_samples: samples } }
     : { set: "scene.cycles", args: { samples } };
 }

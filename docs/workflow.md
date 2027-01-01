@@ -1,6 +1,6 @@
 # Work with asd3d
 
-Use the installed `asd3d` CLI or `./asd3d` from a prepared source checkout. Check `asd3d doctor --json` for the selected native renderer, devices and FFmpeg. The Homebrew formula is `dante-teo/tap/asd3d`. Cycles supports CPU or Metal. EEVEE requires Metal.
+Use the installed `asd3d` CLI or `./asd3d` from a prepared source checkout. Check `asd3d doctor --json` for the selected native renderer, devices and FFmpeg. The Homebrew formula is `dante-teo/tap/asd3d`. Cycles supports CPU or Metal. Annabelle requires Metal.
 
 Run `asd3d skills` first. Read related topics together with `asd3d skills scenes shots` or find helpers with `asd3d skills --search orbit`.
 

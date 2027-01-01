@@ -63,9 +63,10 @@ if (action === "stage") {
   stage();
   process.exit(0);
 }
-if (!["checkout", "sync", "build", "blender", "flow"].includes(action ?? ""))
+const dryRun = action === "overlay";
+if (!["overlay", "checkout", "sync", "build", "blender", "flow"].includes(action ?? ""))
   throw Error(
-    "Use bun run engine check|upgrade|checkout|sync|build|blender|flow|stage",
+    "Use bun run engine check|upgrade|checkout|overlay|sync|build|blender|flow|stage",
   );
 if (action === "sync" || action === "checkout") {
   if (!existsSync(pristine))
@@ -98,7 +99,7 @@ if (action === "sync" || action === "checkout") {
 }
 if (
   git("rev-parse", "HEAD") !== pin.commit ||
-  git("rev-parse", "HEAD:" + lib) !== git("-C", lib, "rev-parse", "HEAD")
+  (!dryRun && git("rev-parse", "HEAD:" + lib) !== git("-C", lib, "rev-parse", "HEAD"))
 )
   throw Error("Run native sync");
 if (
@@ -110,9 +111,9 @@ if (
   )
 )
   throw Error("Modified upstream checkout. Build from a clean source tree.");
-if (action !== "blender") buildFlow();
+if (!dryRun && action !== "blender") buildFlow();
 if (action === "flow") process.exit(0);
-if (!existsSync(src)) {
+if (!dryRun && !existsSync(src)) {
   cpSync(pristine, src, {
     recursive: true,
     filter: (p) =>
@@ -126,10 +127,15 @@ const patched = new Set<string>();
 function patch(file: string, change: (s: string) => string) {
   if (patched.has(file)) throw Error("Duplicate overlay edit: " + file);
   patched.add(file);
-  const source = readFileSync(join(pristine, file), "utf8"),
+  const source = readFileSync(join(pristine, file), "utf8");
+  let next: string;
+  try {
     next = change(source);
+  } catch (cause) {
+    throw Error("Overlay failed in " + file, { cause });
+  }
   if (next === source) throw Error("Upstream changed: " + file);
-  if (readFileSync(join(src, file), "utf8") !== next)
+  if (!dryRun && readFileSync(join(src, file), "utf8") !== next)
     writeFileSync(join(src, file), next);
 }
 patch("CMakeLists.txt", (s) =>
@@ -298,6 +304,10 @@ CCL_NAMESPACE_END
 patch("source/blender/asset_system/intern/disk_file_hash_service.cc", (s) =>
   s.replaceAll("UNUSED_VARS(C, hash_algorithm", "UNUSED_VARS(hash_algorithm"),
 );
+if (dryRun) {
+  console.log("Validated", patched.size, "overlay files against", pin.tag, pin.commit);
+  process.exit(0);
+}
 // Restore retired edits on incremental builds. Keep unchanged timestamps
 // so Ninja sees the same inputs as a clean build without recompiling them.
 if (existsSync(overlay)) {

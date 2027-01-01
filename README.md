@@ -3,7 +3,7 @@
   <h1>asd3d</h1>
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
   <p><strong>Build the set once. Shoot the whole campaign in TypeScript.</strong></p>
-  <p>Open-source TypeScript CLI for 3D rendering and animation with Blender Cycles and EEVEE on Apple silicon Macs.</p>
+  <p>Open-source TypeScript CLI for 3D rendering and animation with Cycles and Annabelle on Apple silicon Macs.</p>
   <p><a href="#first-render">Quick start</a> · <a href="#shot-list">Eclipse walkthrough</a> · <a href="#ai-agents">AI agents</a> · <a href="docs/project.md">Project guide</a> · <a href="#faq">FAQ</a> · <a href="docs/workflow.md">Workflow guide</a></p>
 </div>
 
@@ -16,7 +16,7 @@
   <sub><strong>ECLIPSE</strong> · <a href="examples/Eclipse.asd3d/shots/poster">Original</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/polar">Polar</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/detail">Macro</a> · Rendered in asd3d with Cycles on CPU</sub>
 </p>
 
-**asd3d is a command-line tool for 3D photography and animation on Apple silicon Macs.** Name the objects in your scene, describe what changes in each shot, then render with Blender’s Cycles or EEVEE. Bun runs the TypeScript. The native renderer needs no Python runtime.
+**asd3d is a command-line tool for 3D photography and animation on Apple silicon Macs.** Name the objects in your scene, describe what changes in each shot, then render with Blender’s Cycles or Annabelle. Bun runs the TypeScript. The native renderer needs no Python runtime.
 
 Keep the models, lighting, camera moves and shot list together in a single `.asd3d` folder. Hand that folder to a collaborator, review a lighting change in Git, or ask an AI agent to try a different lens on just one shot.
 
@@ -211,7 +211,7 @@ Run `asd3d native operators --json` to list synchronous operations in your insta
 
 ### Does asd3d require a GPU or an AI service?
 
-On an Apple silicon Mac, Cycles can render on the CPU or use Metal. EEVEE requires Metal. Run `asd3d doctor --json` to check your setup. With local assets and the tools installed, rendering and documentation lookup work offline. No AI account or API key is required.
+On an Apple silicon Mac, Cycles can render on the CPU or use Metal. Annabelle succeeds EEVEE and requires Metal. See [lighting and benchmarks](engine/annabelle.md). Run `asd3d doctor --json` to check your setup. With local assets and the tools installed, rendering and documentation lookup work offline. No AI account or API key is required.
 
 ### Can I export a transparent product shot or a video for editing?
 
@@ -220,7 +220,7 @@ Set `transparent: true` on the [world node](docs/project.md#node-reference) and 
 ## More techniques
 
 - [Studio](examples/Studio.asd3d) shares a product model and lighting rig across a photo shoot. [Trace the dependencies](docs/project.md#how-references-work) before editing a shared asset.
-- [Gallery](examples/Gallery.asd3d) [bakes the set lighting](docs/project.md#bake-with-cycles-shoot-with-eevee) with Cycles and reuses it across EEVEE shots. Cycles supports CPU and Metal. EEVEE requires Metal.
+- [Gallery](examples/Gallery.asd3d) [bakes the set lighting](docs/project.md#bake-with-cycles-shoot-with-annabelle) with Cycles and reuses it across Annabelle shots. Cycles supports CPU and Metal. Annabelle requires Metal.
 - [Fluids](examples/Fluids.asd3d) drives [Mantaflow](docs/project.md#physics-and-volumes) from TypeScript to simulate fire, smoke and water.
 
 ## Build from source

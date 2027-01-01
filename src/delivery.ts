@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PNG } from "pngjs";
+import { inflateSync } from "node:zlib";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   appendFileSync,
@@ -47,6 +48,61 @@ const digest = (bytes: Buffer) =>
 
 type PngSpec = { width: number; height: number; depth: 8 | 16 };
 
+// Native animation output is non-interlaced RGB. Every possible byte is a
+// valid residual for these filter types, so validation requires inflating
+// all scanlines but does not need an RGBA allocation or pixel conversion.
+// Keep the general decoder for other formats, resume and standalone verify.
+function nativePngDigest(file: string, spec: PngSpec) {
+  const bytes = readFileSync(file);
+  if (
+    bytes.length < 45 ||
+    bytes.readBigUInt64BE() !== 0x89504e470d0a1a0an ||
+    bytes.readUInt32BE(8) !== 13 ||
+    bytes.toString("latin1", 12, 16) !== "IHDR" ||
+    bytes.readUInt32BE(25) !== 0x02000000
+  )
+    return pngDigest(file, spec);
+  if (
+    bytes.readUInt32BE(16) !== spec.width ||
+    bytes.readUInt32BE(20) !== spec.height ||
+    bytes[24] !== spec.depth
+  )
+    throw Error("Unexpected PNG dimensions or depth: " + file);
+  const chunks: Buffer[] = [];
+  const invalid = () => Error("Invalid native PNG: " + file);
+  for (let p = 8; p + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(p);
+    const end = p + 8 + length;
+    if (
+      end + 4 > bytes.length ||
+      Bun.hash.crc32(bytes.subarray(p + 4, end)) !== bytes.readUInt32BE(end)
+    )
+      throw invalid();
+    const type = bytes.toString("latin1", p + 4, p + 8);
+    // The decoder reads a 32-bit gamma or three 16-bit RGB transparency
+    // values. A correct CRC alone does not guarantee these fields exist.
+    if ((type === "gAMA" && length !== 4) || (type === "tRNS" && length !== 6))
+      throw invalid();
+    if (type === "IDAT") chunks.push(bytes.subarray(p + 8, end));
+    else if (type === "IEND") {
+      if (length || end + 4 !== bytes.length || !chunks.length) throw invalid();
+      const stride = 1 + 3 * spec.width * (spec.depth / 8);
+      const size = stride * spec.height;
+      const rows = inflateSync(Buffer.concat(chunks), {
+        maxOutputLength: size,
+      });
+      if (rows.length !== size) throw invalid();
+      for (let row = 0; row < size; row += stride)
+        if (rows[row]! > 4) throw invalid();
+      return digest(bytes);
+    } else if (p !== 8 && (chunks.length || !(bytes[p + 4]! & 32))) {
+      return pngDigest(file, spec);
+    }
+    p = end + 4;
+  }
+  throw invalid();
+}
+
 function pngDigest(file: string, { width, height, depth }: PngSpec) {
   const bytes = readFileSync(file);
   const image = PNG.sync.read(bytes);
@@ -79,7 +135,7 @@ export function receipts(work: string, resume: boolean, spec: PngSpec) {
       }
     },
     publish(frame: number, temp: string, file: string, key?: string) {
-      const hash = pngDigest(temp, spec);
+      const hash = nativePngDigest(temp, spec);
       renameSync(temp, file);
       appendFileSync(path, "\n" + frame + " " + hash + (key ? " " + key : ""));
       return hash;
@@ -126,6 +182,10 @@ async function hashFile(path: string) {
 }
 
 export async function verify(input: string) {
+  return checkManifest(input, false);
+}
+
+async function checkManifest(input: string, freshlyPublished: boolean) {
   const path = resolve(input);
   const data = manifest.parse(JSON.parse(readFileSync(path, "utf8")));
   if (
@@ -139,8 +199,13 @@ export async function verify(input: string) {
     if (item.frame !== n) throw Error("Missing or unordered frame " + n);
     if (data.kind !== "sequence") continue;
     const file = framePath(dir, n, "png");
-    if (!lstatSync(file).isFile() || pngDigest(file, data) !== item.sha256)
-      throw Error("Frame integrity failed at " + n);
+    // The worker already validated every fresh or resumed PNG against this
+    // specification. Verify the new copy byte for byte without a second
+    // inflate. Standalone verify always decodes untrusted deliveries.
+    const actual = freshlyPublished
+      ? await hashFile(file)
+      : lstatSync(file).isFile() && pngDigest(file, data);
+    if (actual !== item.sha256) throw Error("Frame integrity failed at " + n);
   }
   if (data.kind !== "sequence") {
     const output = data.output;
@@ -192,7 +257,7 @@ export async function deliver(
         copyFileSync(framePath(work, n, "png"), framePath(dir, n, "png"));
       const path = join(dir, "manifest.json");
       writeManifest(path, details);
-      await verify(path);
+      await checkManifest(path, true);
       return { path: dir, manifest: path };
     } catch (error) {
       rmSync(dir, { force: true, recursive: true });

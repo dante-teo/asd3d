@@ -871,3 +871,16 @@ test("mesh validation rejects malformed numeric rows and unsafe indices", async 
   ])
     expect(() => validateNodes({ invalid } as unknown as Nodes)).toThrow();
 });
+
+test("Annabelle rejects ambiguous hooks and unsafe shadow shader changes", async () => {
+  const { edits } = await import("../engine/native/annabelle/edits.ts");
+  const { checkShadowShaders } = await import("../engine/native/annabelle/shadow.ts");
+  for (const text of ["missing", "hook hook"])
+    expect(() => edits(text, [["hook", "changed"]])).toThrow("hook");
+  const count = "int view_index = atomicAdd(srt.statistics_buf.view_needed_count, 1);";
+  const clip = "if (view_index < SHADOW_VIEW_MAX)";
+  const mark = "atomicOr(tiles.tiles_buf[index], uint(SHADOW_IS_USED));";
+  checkShadowShaders(count + clip, mark);
+  expect(() => checkShadowShaders(clip + count, mark)).toThrow("overflow");
+  expect(() => checkShadowShaders(count + clip, mark + mark)).toThrow("SIMD");
+});

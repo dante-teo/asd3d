@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { profile } from "./annabelle/profile.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import * as annabelle from "./annabelle/overlay.ts";
 
 type Patch = (path: string, edit: (source: string) => string) => void;
 
@@ -110,7 +112,7 @@ export function lean(patch: Patch, pristine: string) {
   session(patch, edit);
   reflection(edit);
   dataAndJobs(edit, pristine);
-  renderPipeline(edit);
+  renderPipeline(edit, join(pristine, base));
   offscreen(patch, edit);
   sharedData(edit);
   editorKernels(edit, functions);
@@ -633,16 +635,22 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *job)
   edit("asset_system/intern/asset_representation.cc", (s) => s.replace(/^ +BKE_icon_preview_ensure\(.*;/gm, ""));
 }
 
-function renderPipeline(edit: Patch) {
+function renderPipeline(patch: Patch, blender: string) {
+  const edit: Patch = (file, change) =>
+    patch(file, (s) => profile(file, change(s)));
   // Keep EEVEE's world, probe capture and baking. Viewport HDRIs and
   // interactive reference spheres must not override a production world.
   const eevee = "draw/engines/eevee/eevee_";
+  annabelle.lighting(edit, blender);
+  edit(eevee + "instance.cc", (s) =>
+    annabelle.instance(s).replace("*ED_region_visible_rect(region)", "region->winrct").replace(/^ +lookdev(?:_view)?\.\w+\(.*;/gm, ""),
+  );
   edit(eevee + "instance.hh", (s) =>
-    s.replace(/^ *(?:LookdevView lookdev_view;|LookdevModule lookdev;|lookdev(?:_view)?\(\*this\),)\n/gm, ""),
+    annabelle.instanceHeader(s).replace(/^ *(?:LookdevView lookdev_view;|LookdevModule lookdev;|lookdev(?:_view)?\(\*this\),)\n/gm, ""),
   );
   edit(eevee + "world.hh", (s) => s.replace("  LookdevWorld lookdev_world_;", ""));
-  edit(eevee + "shader.hh", (s) => s.replace(/^  LOOKDEV_\w+,\n/gm, ""));
-  edit(eevee + "shader.cc", (s) => omit(s, "    case LOOKDEV_COPY_WORLD:", "    case MOTION_BLUR_GATHER:"));
+  edit(eevee + "shader.hh", (s) => annabelle.shaderHeader(s).replace(/^  LOOKDEV_\w+,\n/gm, ""));
+  edit(eevee + "shader.cc", (s) => omit(annabelle.shader(s), "    case LOOKDEV_COPY_WORLD:", "    case MOTION_BLUR_GATHER:"));
   edit(eevee + "world.cc", (s) =>
     s
       .replace(/  if \(inst_\.use_studio_light\(\)\) \{[^}]*\}\n(?:  else )?/g, "  ")
@@ -846,9 +854,6 @@ function sharedData(edit: Patch) {
   ]) {
     edit(file + ".cc", (s) => s.replaceAll("wm_window_reset_drawable();", ""));
   }
-  edit("draw/engines/eevee/eevee_instance.cc", (s) =>
-    s.replace("*ED_region_visible_rect(region)", "region->winrct").replace(/^ +lookdev(?:_view)?\.\w+\(.*;/gm, ""),
-  );
 }
 
 function editorKernels(edit: Patch, functions: EditorFunctions) {

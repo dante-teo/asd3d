@@ -14,7 +14,17 @@ A production is a single directory ending in `.asd3d`. JSON describes the depend
 }
 ```
 
-Without defaults the CLI uses 1920 × 1080, 24 fps, 32 samples, Cycles and auto device selection. Set `engine` to `"cycles"` or `"eevee"` in project defaults, in a shot manifest, or with `--engine cycles` or `--engine eevee`. Cycles selects Metal when accessible and CPU otherwise. EEVEE requires a Metal graphics device in this build. Explicit Metal and EEVEE requests fail when unavailable. Run `asd3d doctor --json` to see the available engines and the selected native binary.
+Without defaults the CLI uses 1920 × 1080, 24 fps, 32 samples, Cycles and auto device selection. Choose `"cycles"` or `"annabelle"` in project defaults or a shot. The CLI override takes priority. Cycles uses Metal when available and otherwise CPU. Annabelle requires Metal. Check the available engines with `asd3d doctor --json`.
+
+Annabelle is ASD3D’s Metal renderer built on EEVEE. In TypeScript use `ctx.engine === "annabelle"`. Native callbacks use Blender’s `BLENDER_EEVEE` registration and `scene.eevee` properties. Results and manifests report `Annabelle`.
+
+```sh
+asd3d render examples/Gallery.asd3d --shot close --engine annabelle --sequence --json
+```
+
+Annabelle traces secondary rays against evaluated meshes and reconstructs indirect light at the render extent. Direct shading, camera sampling and film use the shot's sample count. Indirect light is shared across samples within a frame. Off-camera hits use approximate material values. The extra bounce is disabled with baked lighting and panoramic cameras. See [implementation and limits](../engine/annabelle.md).
+
+For an off-camera mesh that should appear in reflections but contribute no diffuse bounce, set `visible_glossy: true` and `visible_diffuse: false` on the object in a native callback. Annabelle checks these flags independently for mesh rays, including on rough surfaces. Set both flags explicitly when animating visibility so an isolated frame produces the same result as sequence playback.
 
 Keep inputs inside the package. Leave outputs and caches outside. Links, Python files and native documents are rejected. Rendering, baking, previewing, benchmarking, review and profiling execute project TypeScript. Only use these commands with trusted projects. Each shot runs in a new Bun process with your filesystem and network permissions.
 
@@ -299,14 +309,14 @@ A registered operator can still require a specific selection, mode, or interacti
 
 A lighting bake belongs to a **scene**. A simulation bake belongs to a **shot**. Keep both in the sibling `Film.bakes/` folder. Each successful bake publishes a new version there. Replacing a bake is explicit. A failed job leaves the previous version usable.
 
-### Bake with Cycles, shoot with EEVEE
+### Bake with Cycles, shoot with Annabelle
 
 Bake the fixed set once, then reuse it across cameras and shots. In the scene, keep actors and other moving parts live with `bake: false` on the shape or group. The following commands use the included Gallery example.
 
 ```sh
 asd3d bake examples/Gallery.asd3d --scene hall --device metal --size 2048 --samples 48 --json
-asd3d render examples/Gallery.asd3d --shot wide --engine eevee --device metal --baked --json
-asd3d render examples/Gallery.asd3d --shot close --engine eevee --device metal --baked --json
+asd3d render examples/Gallery.asd3d --shot wide --engine annabelle --device metal --baked --json
+asd3d render examples/Gallery.asd3d --shot close --engine annabelle --device metal --baked --json
 ```
 
 For a new project, a small static set and moving actor can share one scene.
@@ -326,7 +336,7 @@ Set `"baked": true` in each shot manifest or pass `--baked`. In the shot script,
 
 - The scene command evaluates the shared setup at frame 1, or at `--frame N`, before shot patches. It evaluates fixed meshes and modifiers, packs a separate UV map and bakes a scene-linear EXR with Cycles. `--size` controls the square texture resolution, default 1024. `--samples` controls the Cycles bake quality. Use `--device cpu` or `--device metal`.
 - The default `--pass combined` stores a fixed surface appearance. Playback draws those meshes with the baked colors. Live objects use their own materials and the scene lights. Keep reflective, transparent and moving subjects live. Shadows from a moving actor cannot change the combined map. Mark the receiving surface `bake: false` if it needs live shadows.
-- Use `--pass indirect` when moving actors need to cast shadows on the set. Cycles bakes diffuse bounce lighting into a second UV layer. EEVEE keeps the original materials, direct light, reflections and shadows live. The shot picks up the selected mode from the bake index.
+- Use `--pass indirect` when moving actors need to cast shadows on the set. Cycles bakes diffuse bounce lighting into a second UV layer. Annabelle keeps the original materials, direct light, reflections and shadows live. The shot picks up the selected mode from the bake index.
 - The bake excludes cameras, volumes, fluid domains, point clouds and shot-only objects. A native callback with `bake: true` can modify the set before the bake. Inside it check `task === "lighting"` for changes that should run only once. The default leaves callbacks out of the lighting bake. Active rigid bodies, cloth, soft bodies and animated model clips stay live by default. Use a declarative material graph for a shader that must contribute to the bake. Size the set for the shot. A huge ground plane consumes most of the texture.
 - Re-bake after changing fixed geometry, materials, lights or the world. Requested missing or mismatched bakes fail. During playback check `lightmap` and `hardware` in `--json`. A shared lightmap path confirms that two shots used the same map.
 
@@ -340,7 +350,7 @@ asd3d render examples/Gallery.asd3d --shot wide --baked --json
 
 Both bake commands execute trusted project code. Dry run writes no bake files. Smart mode scans each integer frame of every shot using the scene, including patches. A scene without shots gets one sample at frame 1. It evaluates in the render context on Cycles, reads native geometry after callbacks and checks world transforms, parents, constraint targets, material changes, appearances and disappearances. Keep object names stable and scene construction deterministic. Changing native socket values and typed material graphs count as animation. Arbitrary native effects, external inputs and between-frame motion may escape sampling. Mark such subjects `bake: false`. Animated environments require live lighting.
 
-Each worker keeps one baseline per object. The scene report merges shot summaries and preserves the first observed change in evaluation order. Read `objects[].classification`, `eligible`, `reason` and the first observed `changedShot` and `changedAt`. Check `diagnostics` for missing coverage, stale lightmaps and possible double lighting. These describe the state before the run. Check the reported materials for an existing lighting texture or emission pass. With indirect maps, live Cycles bounce can duplicate the contribution. Use EEVEE for indirect playback. Smart mode produces combined maps only. Keep the original scene bake workflow for indirect maps or lighting-specific callbacks.
+Each worker keeps one baseline per object. The scene report merges shot summaries and preserves the first observed change in evaluation order. Read `objects[].classification`, `eligible`, `reason` and the first observed `changedShot` and `changedAt`. Check `diagnostics` for missing coverage, stale lightmaps and possible double lighting. These describe the state before the run. Check the reported materials for an existing lighting texture or emission pass. With indirect maps, live Cycles bounce can duplicate the contribution. Use Annabelle for indirect playback. Smart mode produces combined maps only. Keep the original scene bake workflow for indirect maps or lighting-specific callbacks.
 
 One region includes the whole static scene by default. Use `bakeRegions` in scene.json to declare separate receivers and their lighting dependencies. For example, two isolated rooms can share an exterior courtyard.
 
@@ -413,7 +423,7 @@ Supply `uv` to choose a UV layer, `cage` to name a projection cage or `normalSpa
 
 ```sh
 asd3d bake examples/Fluids.asd3d --shot flow --json
-asd3d render examples/Fluids.asd3d --shot flow --frame 26 --sim-cache --engine eevee --json
+asd3d render examples/Fluids.asd3d --shot flow --frame 26 --sim-cache --engine annabelle --json
 asd3d render examples/Fluids.asd3d --shot flow --sim-cache --engine cycles --json
 ```
 
@@ -429,7 +439,7 @@ For custom storage pass `--out DIR` to `bake` and `--bakes DIR` to `render`. Ren
 
 ## Physics and volumes
 
-A fluid node defines a rectangular simulation domain. TypeScript controls its sources, timing and simulation steps. The bundled Mantaflow C++ library handles transport, pressure, combustion, particle motion and liquid meshing. The same simulation data works with Cycles and EEVEE.
+A fluid node defines a rectangular simulation domain. TypeScript controls its sources, timing and simulation steps. The bundled Mantaflow C++ library handles transport, pressure, combustion, particle motion and liquid meshing. The same simulation data works with Cycles and Annabelle.
 
 Start with a small grid. This complete scene uses a still time of one second. Drop the three `time` fields for a video.
 
@@ -561,7 +571,7 @@ The copy owns its local files. Swap the two vectors in its move.ts or vary `para
 
 ## CLI results and errors
 
-With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or EEVEE) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
+With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or Annabelle) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
 
 In `timings[]`, `stages` reports milliseconds for evaluation, compilation, native preparation, rendering and publication. Cached frames report evaluation and verification. Serialization and native round trips overlap the native stages. `incremental.mode` distinguishes cold rebuilds, incremental changes, isolated scenes and cached PNGs. Check `reason`, `owner` when available and the submitted command count. For example, `native-read` needs a clean scene. Move read-only checks to review when practical. On a worker error, stderr JSON retains `error` and adds `diagnostic` with stage, shot, frame when known, scripts and a reproduction hint. Project stack locations include file, line and column when available. Validation errors may identify an object path instead.
 

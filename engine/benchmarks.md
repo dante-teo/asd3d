@@ -1,5 +1,8 @@
 # Native build and render measurements
 
+These historical measurements and commands use older builds. See the [M1 Max measurements](annabelle-performance.md) for the current renderer and [Annabelle](annabelle.md) for the original quality comparisons.
+
+
 ## Smart lighting sequences
 
 Compared source CLI revision `52772a0` with the optimized worker on the same Apple M1 Max and staged Blender 5.3.1 executable. Times are elapsed seconds for whole CLI invocations, including worker startup. A cold bake uses an empty output folder. A warm bake repeats the command in that folder and verifies the existing files. A sequence run renders all frames to fresh PNGs with no resume hits. Single-run timings vary with machine load.

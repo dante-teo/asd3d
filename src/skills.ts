@@ -95,7 +95,7 @@ Here is the starter scenes/studio/setup.ts, complete with an active camera.`,
   {
     id: "baking",
     summary:
-      "Bake lighting for EEVEE, Cycles texture maps and simulation frames",
+      "Bake lighting for Annabelle, Cycles texture maps and simulation frames",
     intro:
       "Bake fixed geometry by scene and simulation data by shot. Use only trusted TypeScript projects.",
     sections: ["## Baking and reuse"],
@@ -118,7 +118,7 @@ shot instead targets the ring created by the studio scene:`,
     id: "render",
     summary: "Preview, export and check results",
     intro: `Rendering executes project TypeScript with your permissions. Only render
-trusted projects. Use --engine cycles for CPU or Metal and --engine eevee for Metal graphics. Check the renderer and FFmpeg with asd3d doctor. Validate
+trusted projects. Use --engine cycles for CPU or Metal and --engine annabelle for Metal graphics. Check the renderer and FFmpeg with asd3d doctor. Validate
 manifests first, then preview a representative frame in a separate folder.
 
     asd3d validate Film.asd3d

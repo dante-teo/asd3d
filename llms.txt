@@ -1,8 +1,8 @@
 # asd3d
 
-> Open-source TypeScript CLI for 3D product photography, animation and automated shot review on Apple silicon Macs. A portable .asd3d directory combines JSON manifests, local assets and typed scenes. A native Blender build renders with Cycles or EEVEE without a Python runtime.
+> Open-source TypeScript CLI for 3D product photography, animation and automated shot review on Apple silicon Macs. A portable .asd3d directory combines JSON manifests, local assets and typed scenes. A native Blender build renders with Cycles or Annabelle without a Python runtime.
 
-Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d doctor --json`. Cycles runs on CPU or Metal. EEVEE needs Metal. Outputs include stills, numbered PNG frames and silent H.264 MP4 video.
+Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d doctor --json`. Cycles runs on CPU or Metal. Annabelle needs Metal. Outputs include stills, numbered PNG frames and silent H.264 MP4 video.
 
 Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --json` before editing. Only preview, review, profile, benchmark, bake or render trusted projects. These commands execute TypeScript with the user's permissions.
 

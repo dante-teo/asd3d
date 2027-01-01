@@ -3,7 +3,7 @@
   <h1>asd3d</h1>
   <p><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
   <p><strong>一次搭景，用 TypeScript 拍完整套广告。</strong></p>
-  <p>适用于 Apple 芯片 Mac 的开源 TypeScript 命令行工具，使用 Blender Cycles 和 EEVEE 渲染 3D 静帧与动画。</p>
+  <p>适用于 Apple 芯片 Mac 的开源 TypeScript 命令行工具，使用 Blender Cycles 和 Annabelle 渲染 3D 静帧与动画。</p>
   <p><a href="#首次渲染">快速上手</a> · <a href="#镜头清单">走进 Eclipse</a> · <a href="#ai-智能体">AI 智能体</a> · <a href="docs/project.md">项目指南（英文）</a> · <a href="#常见问题">常见问题</a> · <a href="docs/workflow.md">工作流程</a></p>
 </div>
 
@@ -16,7 +16,7 @@
   <sub><strong>ECLIPSE</strong> · <a href="examples/Eclipse.asd3d/shots/poster">原版</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/polar">Polar</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/detail">微距</a> · 使用 asd3d 与 Cycles 在 CPU 上渲染</sub>
 </p>
 
-**asd3d 是一款面向 Apple 芯片 Mac 的 3D 摄影与动画命令行工具。** 给场景中的物体命名，为每个镜头写下需要改变的部分，再交给 Blender 的 Cycles 或 EEVEE 渲染。TypeScript 由 Bun 执行，原生渲染器无需 Python 运行环境。
+**asd3d 是一款面向 Apple 芯片 Mac 的 3D 摄影与动画命令行工具。** 给场景中的物体命名，为每个镜头写下需要改变的部分，再交给 Blender 的 Cycles 或 Annabelle 渲染。TypeScript 由 Bun 执行，原生渲染器无需 Python 运行环境。
 
 模型、灯光、运镜和分镜清单都放在同一个 `.asd3d` 文件夹里。你可以把整个文件夹交给同事，在 Git 里审阅布光调整，也可以让 AI 智能体只为其中一个镜头试试不同的焦段。
 
@@ -207,7 +207,7 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 
 ### 必须使用 GPU 或 AI 服务吗？
 
-在搭载 Apple 芯片的 Mac 上，Cycles 可以用 CPU 或 Metal 渲染，EEVEE 需要 Metal。运行 `asd3d doctor --json` 可检查本机配置。工具安装完成且资产存储在本地后，渲染和文档查询都能离线完成，无需 AI 账号或 API 密钥。
+在搭载 Apple 芯片的 Mac 上，Cycles 可以用 CPU 或 Metal 渲染，Annabelle 需要 Metal。运行 `asd3d doctor --json` 可检查本机配置。工具安装完成且资产存储在本地后，渲染和文档查询都能离线完成，无需 AI 账号或 API 密钥。
 
 ### 如何导出透明背景的产品图或用于后期制作的视频素材？
 
@@ -216,7 +216,7 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 ## 更多技巧
 
 - [Studio](examples/Studio.asd3d) 在一组产品照片中共用产品模型和灯光。修改共享资产前，先[查看依赖关系](docs/project.md#how-references-work)。
-- [Gallery](examples/Gallery.asd3d) 用 Cycles [烘焙布景灯光](docs/project.md#bake-with-cycles-shoot-with-eevee)，再在多个 EEVEE 镜头中复用。Cycles 支持 CPU 和 Metal，EEVEE 需要 Metal。
+- [Gallery](examples/Gallery.asd3d) 用 Cycles [烘焙布景灯光](docs/project.md#bake-with-cycles-shoot-with-annabelle)，再在多个 Annabelle 镜头中复用。Cycles 支持 CPU 和 Metal，Annabelle 需要 Metal。
 - [Fluids](examples/Fluids.asd3d) 用 TypeScript 驱动 [Mantaflow](docs/project.md#physics-and-volumes)，模拟火焰、烟雾和水流。
 
 ## 从源码构建

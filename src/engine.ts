@@ -30,7 +30,7 @@ export function engine() {
   return {
     executable,
     mantaflow: mantaflowLibrary(),
-    engines: device === "metal" ? ["cycles", "eevee"] : ["cycles"],
+    engines: device === "metal" ? ["cycles", "annabelle"] : ["cycles"],
     resources: join(dir, info.assets),
     device,
     version: pin.tag.slice(1),

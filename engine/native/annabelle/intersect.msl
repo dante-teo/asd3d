@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Annabelle submits only opaque triangle instances. This shader never examines
+// candidates, so use Metal's single-call traversal for both visibility modes.
+#pragma blender dead_code_elimination off
+struct AnnabelleHit {
+  uint kind;
+  uint instance;
+  uint primitive;
+  float distance;
+};
+inline void annabelleIntersect(thread AnnabelleHit &hit,
+                               instance_acceleration_structure scene,
+                               uint flags, uint mask, float3 origin, float lo,
+                               float3 direction, float hi)
+{
+  intersector<instancing> search;
+  search.assume_geometry_type(geometry_type::triangle);
+  search.force_opacity(forced_opacity::opaque);
+  search.accept_any_intersection((flags & gpu_RayFlagsTerminateOnFirstHit) != 0u);
+  auto result = search.intersect(ray(origin, direction, lo, hi), scene, mask);
+  hit.kind = result.type == intersection_type::triangle ? 1u : 0u;
+  if (hit.kind != 0u) {
+    hit.instance = result.instance_id;
+    hit.primitive = result.primitive_id;
+    hit.distance = result.distance;
+  }
+}
+#define rayQuery AnnabelleHit
+#define rayQueryInitialize annabelleIntersect
+#define rayQueryProceed(q) ((void)0)
+#define rayQueryGetIntersectionType(q, committed) ((q).kind)
+#define rayQueryGetIntersectionT(q, committed) ((q).distance)
+#define rayQueryGetIntersectionInstanceId(q, committed) ((q).instance)
+#define rayQueryGetIntersectionPrimitiveIndex(q, committed) ((q).primitive)
+#pragma blender dead_code_elimination on

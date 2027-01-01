@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { framePath } from "../src/cache.ts";
 
 // Opt-in. Uses the real ray tracer and FFmpeg processes via the same CLI as users.
 const integration = test.skipIf(!process.env.ASD3D_INTEGRATION);
@@ -842,7 +843,7 @@ export default scene(({frame})=>({
 );
 
 integration(
-  "the declared engine and samples reach the native scene, with no CPU fallback for EEVEE",
+  "the declared engine and samples reach the native scene, with no CPU fallback for Annabelle",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-engines-"));
     const root = join(dir, "Engines.asd3d");
@@ -851,7 +852,7 @@ integration(
       json(join(root, "project.json"), {
         version: 2,
         name: "Engines",
-        defaults: { width: 144, height: 96, engine: "eevee", samples: 3 },
+        defaults: { width: 144, height: 96, engine: "annabelle", samples: 3 },
       });
       writeFileSync(
         join(root, "scenes/studio/setup.ts"),
@@ -864,16 +865,16 @@ export default scene(({engine,samples})=>({
   key:{light:[-2,-3,4],size:3,power:200},
   main:{camera:[0,-4,1]},
   test:{native:async b=>{
-    const eevee=engine==="eevee"
-    if(await b.get("scene.render.engine")!==(eevee?"BLENDER_EEVEE":"CYCLES"))throw Error("engine mismatch")
-    if(await b.get(eevee?"scene.eevee.taa_render_samples":"scene.cycles.samples")!==samples)throw Error("samples mismatch")
+    const annabelle=engine==="annabelle"
+    if(await b.get("scene.render.engine")!==(annabelle?"BLENDER_EEVEE":"CYCLES"))throw Error("engine mismatch")
+    if(await b.get(annabelle?"scene.eevee.taa_render_samples":"scene.cycles.samples")!==samples)throw Error("samples mismatch")
   }}
 }))
 `,
       );
       expect(
         run(cli("render", root, "--shot", "poster", "--device", "cpu"), true),
-      ).toContain("EEVEE requires Metal");
+      ).toContain("Annabelle requires Metal");
       const [cycles] = JSON.parse(
         run(
           cli(
@@ -892,7 +893,7 @@ export default scene(({engine,samples})=>({
       expect(cycles.hardware.length).toBeGreaterThan(0);
       const doctor = JSON.parse(run(cli("doctor")));
       if (doctor.renderer.device === "metal") {
-        for (const name of ["eevee", "cycles"]) {
+        for (const name of ["annabelle", "cycles"]) {
           const [result] = JSON.parse(
             run(
               cli(
@@ -921,7 +922,7 @@ export default scene(({engine,samples})=>({
         }
       } else
         expect(run(cli("render", root, "--shot", "poster"), true)).toContain(
-          "EEVEE needs",
+          "Annabelle needs",
         );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1121,7 +1122,7 @@ export default scene({
         `import { shot } from "../../asd3d.ts"
 export default shot(({t})=>({actor:{at:[1.4*t-.7,0,1]},main:{camera:[-.2,-4,1]}}))`,
       );
-      const engine = gpu ? "eevee" : "cycles";
+      const engine = gpu ? "annabelle" : "cycles";
       const poster = cli(
         "render",
         root,
@@ -1640,7 +1641,7 @@ export default scene(({root})=>({
           "--samples",
           "2",
           "--engine",
-          gpu ? "eevee" : "cycles",
+          gpu ? "annabelle" : "cycles",
           "--device",
           device,
         ),
@@ -1786,4 +1787,155 @@ export default scene(({frame}) => ({
     }
   },
   30000,
+);
+
+integration(
+  "Annabelle reflects unseen emitters and metals, refreshing on geometry and light changes",
+  () => {
+    if (JSON.parse(run(cli("doctor"))).renderer.device !== "metal") return;
+    const dir = mkdtempSync(join(tmpdir(), "asd3d-annabelle-"));
+    const root = join(dir, "Mirror.asd3d");
+    try {
+      run(cli("init", root));
+      json(join(root, "project.json"), {
+        version: 2,
+        name: "Mirror",
+        defaults: { width: 192, height: 108, samples: 4, engine: "annabelle" },
+      });
+      writeFileSync(
+        join(root, "scenes/studio/setup.ts"),
+        `
+import {scene} from "../../asd3d.ts"
+export default scene({
+  sky:{world:"#000000",strength:0},
+  floor:{plane:30,material:{color:"#ffffff",roughness:0.01,metal:1}},
+  card:{box:[1.8,0.1,1.2],at:[0,3,1.5],material:{color:"#ff0000",emission:2}},
+  main:{camera:[0,-4,2],target:[0,0,0],fov:16}
+})
+`,
+      );
+      json(join(root, "shots/turn/shot.json"), {
+        id: "turn",
+        scene: "scene:studio",
+        type: "video",
+        start: 1,
+        end: 4,
+        script: "animate.ts",
+      });
+      writeFileSync(
+        join(root, "shots/turn/animate.ts"),
+        `
+import {shot} from "../../asd3d.ts"
+export default shot(({frame})=>frame===4 ? {
+  sky:{world:"#ffffff",strength:1},
+  card:{material:{color:"#1938ff",metal:1,roughness:0.2}}
+} : {card:{at:[frame===2?8:0,3,1.5]}})
+`,
+      );
+      const args = ["render", root, "--shot", "turn", "--device", "metal"];
+      const [sequence] = JSON.parse(run(cli(...args, "--sequence")));
+      const frame = (n: number) =>
+        PNG.sync.read(
+          readFileSync(
+            join(sequence.path, String(n).padStart(7, "0") + ".png"),
+          ),
+        );
+      const red = (n: number) => frame(n).data[(54 * 192 + 96) * 4]!;
+      expect(red(1)).toBeGreaterThan(190);
+      expect(red(2)).toBeLessThan(10);
+      expect(red(3)).toBeGreaterThan(190);
+      // With no emission, the metal must still reflect the white environment
+      // through its blue base color. A diffuse-only hit would be black.
+      const blue = frame(4).data[(54 * 192 + 96) * 4 + 2]!;
+      expect(blue).toBeGreaterThan(red(4) + 60);
+      const [single] = JSON.parse(run(cli(...args, "--frame", "3")));
+      const isolated = PNG.sync.read(readFileSync(single.path));
+      expect(frame(3).data.equals(isolated.data)).toBeTrue();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  120000,
+);
+
+integration(
+  "Annabelle respects independent diffuse and glossy visibility on rough mixed surfaces",
+  () => {
+    if (JSON.parse(run(cli("doctor"))).renderer.device !== "metal") return;
+    const dir = mkdtempSync(join(tmpdir(), "asd3d-visibility-"));
+    const root = join(dir, "Visibility.asd3d");
+    try {
+      run(cli("init", root));
+      json(join(root, "project.json"), {
+        version: 2,
+        name: "Visibility",
+        defaults: { width: 96, height: 64, samples: 4, engine: "annabelle" },
+      });
+      // The emitter is above the camera. Only secondary rays can see it.
+      writeFileSync(
+        join(root, "scenes/studio/setup.ts"),
+        `
+import {scene} from "../../asd3d.ts"
+export default scene({
+  sky:{world:"#000000",strength:0},
+  floor:{plane:30,material:{color:"#ffffff",roughness:0.8,metal:0.5}},
+  panel:{box:[100,100,0.1],at:[0,0,4],material:{color:"#ffffff",emission:1}},
+  main:{camera:[0,-4,2],target:[0,0,0],fov:16}
+})
+`,
+      );
+      json(join(root, "shots/turn/shot.json"), {
+        id: "turn",
+        scene: "scene:studio",
+        type: "video",
+        start: 1,
+        end: 5,
+        script: "animate.ts",
+      });
+      writeFileSync(
+        join(root, "shots/turn/animate.ts"),
+        `
+import {shot} from "../../asd3d.ts"
+export default shot(({frame})=>({
+  visibility:{native:b=>b.set('data.objects["panel"]',{
+    visible_diffuse:frame!==3 && frame!==4,
+    visible_glossy:frame!==2 && frame!==4
+  })}
+}))
+`,
+      );
+      const [sequence] = JSON.parse(
+        run(
+          cli(
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--device",
+            "metal",
+            "--sequence",
+          ),
+        ),
+      );
+      const brightness = (frame: number) => {
+        const { data } = PNG.sync.read(
+          readFileSync(framePath(sequence.path, frame, "png")),
+        );
+        let sum = 0;
+        for (let i = 0; i < data.length; i += 4) sum += data[i]!;
+        return sum / (data.length / 4);
+      };
+      const both = brightness(1),
+        diffuse = brightness(2),
+        glossy = brightness(3),
+        neither = brightness(4);
+      expect(glossy).toBeGreaterThan(neither + 20);
+      expect(diffuse).toBeGreaterThan(neither + 20);
+      expect(both).toBeGreaterThan(diffuse + 5);
+      expect(brightness(5)).toBeCloseTo(both, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  120000,
 );

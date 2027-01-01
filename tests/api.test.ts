@@ -4,6 +4,7 @@ import { applyShot, validateNodes, loadEntries } from "../src/nodes.ts";
 import { plan, selectDevice } from "../src/jobs.ts";
 import { loadProject } from "../src/project.ts";
 import { compiler } from "../src/geometry.ts";
+import { renderEngine } from "../src/schema.ts";
 
 test("patches are shallow, leave the source intact and diagnose invalid targets", () => {
   const base: Nodes = {
@@ -197,20 +198,25 @@ test("fluid, volume, point and physics nodes validate domains and array sizes", 
     expect(() => validateNodes({ bad: invalid } as Nodes)).toThrow("scene.bad");
 });
 
-test("engine overrides take precedence, and EEVEE cannot accidentally render on CPU", async () => {
+test("the engine contract has exactly two renderers", () => {
+  expect(renderEngine.options).toEqual(["cycles", "annabelle"]);
+  expect(renderEngine.safeParse("eevee").success).toBe(false);
+});
+
+test("engine overrides take precedence, and Annabelle cannot accidentally render on CPU", async () => {
   const lib = loadProject("examples/Studio.asd3d");
   const poster = lib.get("shot:poster");
   if (poster.kind !== "shot") throw Error("Missing poster");
-  const shot = { ...poster.data, engine: "eevee" as const };
+  const shot = { ...poster.data, engine: "annabelle" as const };
   expect(() => plan(lib, shot, { device: "cpu" })).toThrow(
-    "EEVEE requires Metal",
+    "Annabelle requires Metal",
   );
   expect(
     plan(lib, shot, { engine: "cycles", device: "cpu" }).settings.engine,
   ).toBe("cycles");
   const job = plan(lib, shot, { samples: 13, device: "metal" });
   const { nodes, ctx } = await (await loadEntries(job))(job.start);
-  expect(ctx.engine).toBe("eevee");
+  expect(ctx.engine).toBe("annabelle");
   expect(ctx.root).toBe(lib.root);
   expect(ctx.shot.id).toBe("poster");
   const { commands } = await compiler()(nodes, ctx);
@@ -297,7 +303,7 @@ test("device resolution distinguishes simulation from GPU baking and playback", 
   if (wide.kind !== "shot") throw Error("Missing wide");
   const job = plan(lib, wide.data, {});
   expect(selectDevice(job, "metal")).toBe("metal");
-  expect(() => selectDevice(job, "cpu")).toThrow("EEVEE needs a Metal");
+  expect(() => selectDevice(job, "cpu")).toThrow("Annabelle needs a Metal");
   const cycles = plan(lib, wide.data, { engine: "cycles", device: "metal" });
   expect(selectDevice({ ...cycles, bake: { kind: "simulation" } }, "cpu")).toBe(
     "cpu",

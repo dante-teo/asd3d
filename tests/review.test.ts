@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { PNG } from "pngjs";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { compare, comparePixels, contactSheet } from "../src/images.ts";
-import { receiptFile } from "../src/cache.ts";
+import { framePath, receiptFile } from "../src/cache.ts";
 import { overrides, receipts, verify } from "../src/delivery.ts";
 import { searchSkills } from "../src/skills.ts";
 import { blendClips, clip, type Pose } from "../runtime/asd3d.ts";
@@ -77,6 +77,70 @@ test("invalid replacements leave the published frame and its receipt intact", ()
       receipts(dir, true, { ...spec, depth: 16 }).reuse(1, file),
     ).toBeUndefined();
     expect(receipts(dir, false, spec).reuse(1, file)).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("native RGB validation checks chunk CRCs and the complete compressed stream", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asd3d-rgb-"));
+  try {
+    const spec = { width: 8, height: 4, depth: 8 } as const;
+    const temp = join(dir, "render.png");
+    const file = join(dir, "0000001.png");
+    const png = PNG.sync.write(new PNG(spec), { colorType: 2 });
+    const log = receipts(dir, false, spec);
+    writeFileSync(temp, png);
+    const hash = log.publish(1, temp, file);
+    expect(receipts(dir, true, spec).reuse(1, file)).toBe(hash);
+    const start = png.indexOf("IDAT");
+    const end = start + 4 + png.readUInt32BE(start - 4);
+    png[start + 4] = 0;
+    writeFileSync(temp, png);
+    expect(() => log.publish(1, temp, file)).toThrow("Invalid native PNG");
+    png.writeUInt32BE(Bun.hash.crc32(png.subarray(start, end)), end);
+    writeFileSync(temp, png);
+    expect(() => log.publish(1, temp, file)).toThrow();
+    expect(receipts(dir, true, spec).reuse(1, file)).toBe(hash);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("malformed RGB metadata cannot replace a verified frame even with a valid CRC", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asd3d-rgb-metadata-"));
+  try {
+    const spec = { width: 8, height: 4, depth: 8 } as const;
+    const temp = join(dir, "render.png");
+    const file = framePath(dir, 1, "png");
+    const png = PNG.sync.write(new PNG(spec), { colorType: 2 });
+    const log = receipts(dir, false, spec);
+    const publish = (type: string, length: number) => {
+      const chunk = Buffer.alloc(12 + length);
+      chunk.writeUInt32BE(length);
+      chunk.write(type, 4, "ascii");
+      if (type === "gAMA" && length >= 4) chunk.writeUInt32BE(45455, 8);
+      chunk.writeUInt32BE(Bun.hash.crc32(chunk.subarray(4, -4)), 8 + length);
+      // Insert immediately after IHDR and before the first IDAT.
+      writeFileSync(
+        temp,
+        Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]),
+      );
+      return log.publish(1, temp, file);
+    };
+    for (const [type, length] of [
+      ["gAMA", 4],
+      ["tRNS", 6],
+    ] as const) {
+      const hash = publish(type, length);
+      expect(receipts(dir, true, spec).reuse(1, file)).toBe(hash);
+      const receipt = readFileSync(join(dir, receiptFile));
+      for (const invalid of [1, length + 1]) {
+        expect(() => publish(type, invalid)).toThrow("Invalid native PNG");
+        expect(readFileSync(join(dir, receiptFile))).toEqual(receipt);
+        expect(receipts(dir, true, spec).reuse(1, file)).toBe(hash);
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -165,4 +229,94 @@ test("offline search finds typed helpers and documentation", () => {
   );
   expect(searchSkills("revolve").text).toContain("revolve");
   expect(searchSkills("Mantaflow").text).toContain("Physics");
+});
+
+test("Annabelle upgrade checks catch flicker, slower rendering and mismatched inputs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "annabelle-"));
+  try {
+    const shot = join(dir, "shots", "move");
+    mkdirSync(shot, { recursive: true });
+    writeFileSync(join(shot, "shot.json"), '{"start":7,"end":8}');
+    function record(
+      name: string,
+      { offset = 0, ms = 10, input = "same", engine = "Annabelle" } = {},
+    ) {
+      const path = join(dir, name);
+      mkdirSync(path, { recursive: true });
+      const timings = [7, 8].map((frame) => {
+        const image = new PNG({ width: 40, height: 40 });
+        image.data.fill(100);
+        image.data[0] = 100 + (frame === 7 ? offset : -offset);
+        const bytes = PNG.sync.write(image);
+        writeFileSync(framePath(path, frame, "png"), bytes);
+        return {
+          frame,
+          samples: 4,
+          reused: false,
+          sha256: Bun.SHA256.hash(bytes, "hex"),
+          stages: { publishMs: 1 },
+          elapsedMs: ms + 2,
+        };
+      });
+      writeFileSync(
+        join(dir, name + ".json"),
+        JSON.stringify({
+          command: ["bun", "cli", "render", dir],
+          binarySha256: name,
+          inputSha256: input,
+          pipeline: timings.map(({ frame }) => ({
+            frame,
+            nativeMs: ms,
+            graphMs: 0,
+            saveMs: 1,
+          })),
+          summary: { nativeMs: 2 * ms, wallMs: 30 },
+          result: {
+            path,
+            timings,
+            manifest: "sequence",
+            shot: "move",
+            engine,
+            hardware: "test",
+            device: "metal",
+            fps: 24,
+            width: 40,
+            height: 40,
+            frames: 2,
+            samples: 4,
+          },
+        }),
+      );
+    }
+    const check = () =>
+      Bun.spawnSync([
+        process.execPath,
+        "engine/annabelle-budget.ts",
+        dir,
+        join(dir, "before.json"),
+      ]);
+    const budget = () =>
+      JSON.parse(readFileSync(join(dir, "budget.json"), "utf8"));
+    record("before");
+    record("annabelle");
+    expect(check().success).toBeTrue();
+    // A one-level change on one pixel passes per-frame RMS but flips sign.
+    record("annabelle", { offset: 1 });
+    expect(check().exitCode).toBe(1);
+    const report = budget();
+    expect(report.visualPass).toBeFalse();
+    expect(report.preservation.deltaFrame).toBe(8);
+    record("annabelle", { ms: 11 });
+    expect(check().exitCode).toBe(1);
+    expect(budget().nativePass).toBeFalse();
+    writeFileSync(framePath(join(dir, "annabelle"), 7, "png"), "substituted");
+    expect(check().stderr.toString()).toContain("Frame checksum mismatch: 7");
+    record("annabelle", { input: "changed" });
+    expect(check().stderr.toString()).toContain("identical shot inputs");
+    record("before", { engine: "Cycles" });
+    record("cycles", { engine: "Cycles" });
+    expect(check().success).toBeTrue();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
