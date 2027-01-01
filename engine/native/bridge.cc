@@ -52,6 +52,8 @@ void asd_write_volume(const std::string &,
                       const std::vector<std::string> &);
 void asd_cycles_init(const char *, bool);
 void asd_cycles_exit();
+nlohmann::ordered_json asd_snapshot(bContext *, const std::string &);
+Object *asd_strands(bContext *, const nlohmann::ordered_json &);
 int asd_run(bContext *, const char *);
 namespace {
 using Json = nlohmann::ordered_json;
@@ -1012,6 +1014,8 @@ struct Bridge {
     const Json args = cmd.value("args", Json::object());
     if (cmd.contains("capture"))
       return capture(cmd);
+    if (cmd.contains("snapshot"))
+      return asd_snapshot(C, cmd.at("snapshot"));
     if (cmd.contains("edits") || cmd.contains("operation")) {
       auto as_mesh = [&](const string &path) {
         auto ptr = resolve(path);
@@ -1108,6 +1112,8 @@ struct Bridge {
                        cmd.at("resolution"),
                        cmd.at("size"),
                        cmd.at("volume"));
+    else if (cmd.contains("strands"))
+      handles[alias] = RNA_id_pointer_create(&asd_strands(C, cmd)->id);
     else if (cmd.contains("points"))
       points(cmd);
     else if (cmd.contains("primitive"))
@@ -1204,7 +1210,8 @@ struct Bridge {
       Reports reports;
       auto *re = RE_NewSceneRender(scene);
       RE_SetReports(re, &reports.list);
-      RE_RenderFrame(re, main, scene, nullptr, nullptr, cmd.at("render").get<int>(), 0.0f, true);
+      RE_RenderFrame(re, main, scene, nullptr, nullptr, cmd.at("render").get<int>(),
+                     cmd.value("subframe", 0.0f), true);
       RE_SetReports(re, nullptr);
       RE_FreeRender(re);
       reports.check();

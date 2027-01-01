@@ -42,7 +42,15 @@ function signature(node: Node, parents: unknown[]) {
 
 // A bake describes the shared, static part of the set. Cameras, moving actors
 // and shot-only props do not make another copy of the lightmap necessary.
-export function lightingNodes(nodes: Nodes, baked?: Atlas, base?: Nodes) {
+export function lightingNodes(
+  nodes: Nodes,
+  {
+    baked,
+    base,
+    profile = false,
+  }: { baked?: Atlas; base?: Nodes; profile?: boolean } = {},
+) {
+  const eligibility = new Map<string, { eligible: boolean; reason: string }>();
   if (baked && base) {
     // New shot props stay live. New static objects in the shared set require a new atlas.
     for (const name of Object.keys(lightingNodes(base).sources)) {
@@ -81,20 +89,40 @@ export function lightingNodes(nodes: Nodes, baked?: Atlas, base?: Nodes) {
       }
       const mesh = !(
         "camera" in n ||
+        "bones" in n ||
         "native" in n ||
         "fluid" in n ||
         "points" in n ||
+        "instances" in n ||
+        "strands" in n ||
         "volume" in n ||
         "light" in n ||
         "world" in n
       );
       const dynamic = mesh && (hasDynamics(n) || ("model" in n && n.clip));
+      const deformed = "mesh" in n && (n.skin || n.shapes);
       const fixed =
         include &&
+        !deformed &&
         ((mesh && (!dynamic || n.bake)) ||
           "world" in n ||
           "light" in n ||
           ("native" in n && n.bake === true));
+      if (profile)
+        eligibility.set(name, {
+          eligible: Boolean(fixed && mesh),
+          reason: !include
+            ? "bake: false on object or group"
+            : fixed
+              ? mesh
+                ? "static mesh"
+                : "lighting source"
+              : deformed
+                ? "skin or shape keys"
+                : dynamic
+                  ? "simulation or animation"
+                  : "excluded node type",
+        });
       if (fixed && (!baked || Object.hasOwn(baked.sources, name))) {
         sources[name] = signature(n, parents);
         if (mesh) {
@@ -124,9 +152,9 @@ export function lightingNodes(nodes: Nodes, baked?: Atlas, base?: Nodes) {
             ". Re-bake the scene or mark moving objects bake: false before baking.",
         );
     }
-  } else if (!targets.length)
+  } else if (!targets.length && !profile)
     throw Error("No static meshes in the selected scene");
-  return { nodes: remaining, sources, targets, colliders };
+  return { nodes: remaining, sources, targets, colliders, eligibility };
 }
 
 // Blender unwraps the selected objects together, preserving any existing

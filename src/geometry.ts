@@ -6,7 +6,6 @@ import {
   BufferGeometry,
   CatmullRomCurve3,
   Color,
-  Euler,
   InstancedMesh,
   Matrix3,
   Matrix4,
@@ -20,10 +19,12 @@ import { FontLoader } from "three/addons/loaders/FontLoader.js";
 import { TextGeometry } from "three/addons/geometries/TextGeometry.js";
 import {
   ref,
+  seeded,
   type Color as Tint,
   type Fields,
   type Dynamics,
   type Modifier,
+  type Camera,
   type Frame,
   type Material,
   type Grid,
@@ -36,6 +37,10 @@ import { fluidLibrary } from "./fluids.ts";
 import { objectPath } from "./rna.ts";
 import { hasSimulationModifier, type CachedFrame } from "./simcache.ts";
 import { addBounce, restoreLighting, type LightCache } from "./lighting.ts";
+import { imageMaterial, imagePlane, svgGeometry } from "./artwork.ts";
+import { ink } from "./finish.ts";
+import { rigProgram } from "./rig.ts";
+import { aim, directCameras } from "./cameras.ts";
 import { modelLibrary } from "./models.ts";
 
 const rad = Math.PI / 180;
@@ -46,18 +51,9 @@ const pair = (s: number | [number, number]): [number, number] =>
   typeof s === "number" ? [s, s] : s;
 const triple = (s: number | Vec): Vec =>
   typeof s === "number" ? [s, s, s] : s;
-function basis(from: Vector3, to: Vector3) {
-  const forward = to.sub(from);
-  if (forward.lengthSq() === 0)
-    throw new Error("Position and target must differ");
-  forward.normalize();
-  const up =
-    Math.abs(forward.z) > 0.99999 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
-  const right = forward.clone().cross(up).normalize();
-  return { forward, right, up: right.clone().cross(forward) };
-}
 
 function geometry(n: Node, ctx: Frame): BufferGeometry {
+  if ("svg" in n) return svgGeometry(ctx.asset(n.svg), n);
   if ("torus" in n) return new TorusGeometry(...n.torus, 32, 96);
   if ("tube" in n)
     return new TubeGeometry(
@@ -89,17 +85,6 @@ function geometry(n: Node, ctx: Frame): BufferGeometry {
     return text;
   }
   throw new Error("Unsupported geometry");
-}
-
-function aim(from: Vec, target: Vec = [0, 0, 0]): Vec {
-  const eye = vector(from),
-    to = vector(target);
-  const { up } = basis(eye, to.clone());
-  const angles = new Euler().setFromRotationMatrix(
-    new Matrix4().lookAt(eye, to, up),
-    "ZYX",
-  );
-  return [angles.x, angles.y, angles.z];
 }
 
 // The scripts see the shot settings. Reapply the same output contract after
@@ -140,6 +125,8 @@ export function compiler() {
       device?: "cpu" | "metal";
       lighting?: LightCache;
       cache?: CachedFrame;
+      cameraOptional?: boolean;
+      hairDensity?: number;
     } = {},
   ) => {
     const commands: Command[] = [
@@ -158,7 +145,8 @@ export function compiler() {
         args: {
           frame_end: ctx.end,
           frame_start: ctx.start,
-          frame_current: ctx.frame,
+          frame_current: Math.floor(ctx.frame),
+          frame_subframe: ctx.frame % 1,
         },
       },
       sampleCommand(ctx.engine, ctx.samples),
@@ -180,6 +168,10 @@ export function compiler() {
       ? restoreLighting(options.lighting, commands)
       : undefined;
     const parts: Record<string, string[]> = Object.create(null);
+    let strands = 0;
+    const rigs = new Map<string, Extract<Node, { bones: unknown }>>();
+    const characters = new Map<string, Extract<Node, { mesh: Vec[] }>>();
+    const directed = new Map<string, Camera>();
     const cameras = new Map<string, { name: string; active?: boolean }>();
     const chunks: BlobPart[] = [];
     let offset = 0,
@@ -422,9 +414,26 @@ export function compiler() {
     let simulate = false;
     function dynamics(
       ob: string,
-      n: Dynamics & { modifiers?: Record<string, Modifier> },
+      n: Dynamics & {
+        modifiers?: Record<string, Modifier>;
+        outline?: { width: number; color?: Tint };
+      },
     ) {
       modifiers(ob, n.modifiers);
+      if (n.outline) {
+        attach(ob, material({ nodes: ink(n.outline.color ?? "#171625") }));
+        modifiers(ob, {
+          Outline: {
+            type: "SOLIDIFY",
+            thickness: n.outline.width,
+            offset: 1,
+            use_flip_normals: true,
+            use_even_offset: true,
+            use_rim: false,
+            material_offset: 1,
+          },
+        });
+      }
       if (n.cache && !options.cache) simulate = true;
       if (hasSimulationModifier(n.modifiers)) simulate = true;
       for (const [name, { type, ...values }] of Object.entries(
@@ -488,7 +497,16 @@ export function compiler() {
         let ob: string;
         if (
           (bounce?.has(name) || options.cache?.meshes.has(name)) &&
-          replay(name, material("material" in n ? n.material : undefined))
+          replay(
+            name,
+            material(
+              "image" in n
+                ? imageMaterial(n)
+                : "material" in n
+                  ? n.material
+                  : undefined,
+            ),
+          )
         )
           continue;
         if ("native" in n) {
@@ -524,7 +542,17 @@ export function compiler() {
         if ("camera" in n) {
           const data = call("data.cameras.new", { name });
           ob = object(name, data);
-          const target = n.target ?? [0, 0, 0];
+          const target: Vec =
+            typeof n.target === "string"
+              ? [n.camera[0], n.camera[1] + 1, n.camera[2]]
+              : (n.target ?? [0, 0, 0]);
+          if (
+            typeof n.target === "string" ||
+            typeof n.focus === "string" ||
+            n.fit ||
+            n.landmarks
+          )
+            directed.set(name, n);
           set(ob, {
             location: n.camera,
             rotation_euler: aim(n.camera, target),
@@ -546,7 +574,9 @@ export function compiler() {
             set(data + ".dof", {
               use_dof: true,
               focus_distance:
-                n.focus ?? vector(n.camera).distanceTo(vector(target)),
+                typeof n.focus === "number"
+                  ? n.focus
+                  : vector(n.camera).distanceTo(vector(target)),
               aperture_fstop:
                 0.006 / (Math.tan(((n.fov ?? 40) * rad) / 2) * n.aperture),
             });
@@ -600,6 +630,85 @@ export function compiler() {
             }
             attach(ob, material(n.material));
             later.push(() => dynamics(ob, n));
+          } else if ("image" in n) {
+            const {
+              plane,
+              grid,
+              material: art,
+            } = imagePlane(ctx.asset(n.image), n);
+            ob = alias();
+            commands.push({ primitive: { plane, grid }, name, as: ob });
+            attach(ob, material(art));
+            later.push(() => {
+              if (n.decal)
+                modifiers(ob, {
+                  Decal: {
+                    type: "SHRINKWRAP",
+                    target: ref(objectPath(n.decal.on)),
+                    wrap_method: "PROJECT",
+                    wrap_mode: "ABOVE_SURFACE",
+                    use_project_z: true,
+                    use_negative_direction: true,
+                    use_positive_direction: true,
+                    offset: n.decal.offset ?? plane[0]! * 0.0025,
+                  },
+                });
+              dynamics(ob, n);
+            });
+          } else if ("bones" in n) {
+            ob = object(name, call("data.armatures.new", { name }));
+            rigs.set(name, n);
+          } else if ("instances" in n) {
+            ob = object(name, null);
+            const [first, ...rest] = n.placements;
+            await visit({ "0": { ...n.instances, ...first } }, name + ".", ob);
+            const master = objectPath(name + ".0");
+            for (const [i, transform] of rest.entries()) {
+              const copy = call(master + ".copy", {});
+              set(copy, {
+                name: name + "." + (i + 1),
+                location: transform.at ?? [0, 0, 0],
+                rotation_euler: (transform.rotate ?? [0, 0, 0]).map(
+                  (x) => x * rad,
+                ),
+                scale: triple(transform.scale ?? 1),
+              });
+              call("scene.collection.objects.link", { object: ref(copy) });
+            }
+          } else if ("strands" in n) {
+            const random = seeded(n.seed ?? 0);
+            const density = (n.density ?? 1) * (options.hairDensity ?? 1);
+            const paths = n.strands.filter(() => random() < density);
+            strands += paths.length;
+            if (!paths.length) ob = object(name, null);
+            else {
+              const [root, tip] = pair(n.radius ?? 0.001);
+              const lengths = new Uint32Array(paths.length + 1);
+              for (const [i, path] of paths.entries())
+                lengths[i + 1] = lengths[i]! + path.length;
+              const points = lengths[paths.length]!;
+              const coords = new Float32Array(points * 3),
+                radii = new Float32Array(points);
+              for (const [i, path] of paths.entries())
+                for (const [j, p] of path.entries()) {
+                  const index = lengths[i]! + j;
+                  coords.set(p, index * 3);
+                  radii[index] = root + ((tip - root) * j) / (path.length - 1);
+                }
+              ob = alias();
+              commands.push({
+                strands: paths.length,
+                points,
+                name,
+                as: ob,
+                file: meshFile,
+                offset,
+              });
+              chunks.push(lengths, coords, radii);
+              offset +=
+                lengths.byteLength + coords.byteLength + radii.byteLength;
+              attach(ob, material(n.material));
+            }
           } else if ("points" in n) {
             const radii = Array.isArray(n.radius)
               ? new Float32Array(n.radius)
@@ -720,6 +829,7 @@ export function compiler() {
               });
             later.push(() => dynamics(ob, n));
           } else {
+            if ("mesh" in n && (n.skin || n.shapes)) characters.set(name, n);
             ob =
               "mesh" in n
                 ? polygons(name, n)
@@ -738,13 +848,22 @@ export function compiler() {
     await visit(nodes);
     if (!sky) await visit({ sky: { world: [0.3, 0.3, 0.3] } });
     for (const apply of later) apply();
+    if (rigs.size || characters.size)
+      programs.unshift(rigProgram(rigs, characters));
     // A baked floor still collides with live rigid bodies and cloth.
     if (!options.cache)
       for (const { name, collider } of options.lighting?.atlas.objects ?? []) {
         if (collider) dynamics(objectPath(name), collider);
       }
     if (simulate)
-      programs.push((b) => b.simulate(Math.min(1, ctx.frame), ctx.frame));
+      programs.push((b) => {
+        const frame = Math.floor(ctx.frame);
+        b.simulate(Math.min(1, frame), frame);
+        if (ctx.frame % 1)
+          b.call("scene.frame_set", { frame, subframe: ctx.frame % 1 });
+      });
+    if (directed.size && ctx.task === "render")
+      programs.push(directCameras(directed));
     const active = [...cameras.values()].filter((x) => x.active);
     const camera = pinned
       ? cameras.get(pinned)
@@ -753,7 +872,12 @@ export function compiler() {
         : cameras.size === 1
           ? [...cameras.values()][0]
           : undefined;
-    if (ctx.task === "render" && !camera && !programs.length)
+    if (
+      ctx.task === "render" &&
+      !options.cameraOptional &&
+      !camera &&
+      !programs.length
+    )
       throw Error(
         pinned
           ? "Missing camera: " + pinned
@@ -761,7 +885,7 @@ export function compiler() {
       );
     if (camera) set("scene", { camera: ref(camera.name) });
     commands.push({ update: true });
-    return { commands, programs, bytes: new Blob(chunks), parts };
+    return { commands, programs, bytes: new Blob(chunks), parts, strands };
   };
   return Object.assign(compile, { dispose: fluid.dispose });
 }

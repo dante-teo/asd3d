@@ -1,0 +1,9 @@
+{
+  "id":"hero", "scene":"scene:quay", "type":"image",
+  "checks":[
+    {"check":"framing","subject":"keeper","margin":0.04},
+    {"check":"visibility","subject":"keeper.compass","minimum":0.95},
+    {"check":"contact","subject":"keeper.right.sole","other":"plinth"},
+    {"check":"focus","subject":"keeper.face.glass","tolerance":0.001}
+  ]
+}

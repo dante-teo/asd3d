@@ -498,6 +498,9 @@ test("skills lists readable lessons without a project or render tools", () => {
     shots: "### Make another angle",
     render: "## CLI results and errors",
     resume: "### Clearing cached frames",
+    modeling: "## Modeling and characters",
+    review: "## Shot review",
+    delivery: "## Preview and delivery",
   };
   expect(topics.map(({ id }) => id)).toEqual(Object.keys(examples));
   for (const { id, summary } of topics) {
@@ -546,8 +549,12 @@ test("generated and sample projects expose the same typed API and type-check ind
     "examples/Studio.asd3d",
     "examples/Fluids.asd3d",
     "examples/Gallery.asd3d",
+    "examples/Beacon.asd3d",
   ]) {
     expect(await Bun.file(join(project, "asd3d.ts")).text()).toBe(api);
+    expect(await Bun.file(join(project, "AGENTS.md")).text()).toBe(
+      await Bun.file("runtime/AGENTS.md").text(),
+    );
     const p = Bun.spawnSync([
       process.execPath,
       "--bun",

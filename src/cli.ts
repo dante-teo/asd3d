@@ -5,16 +5,18 @@ import { version } from "../package.json";
 import { add, init } from "./create.ts";
 import { engine, ffmpeg } from "./engine.ts";
 import { inspect, loadProject } from "./project.ts";
-import { schema } from "./schema.ts";
+import { maxFrame, maxSamples, schema } from "./schema.ts";
 import { prune } from "./cache.ts";
 import { bakePasses } from "../runtime/asd3d.ts";
 import { bake } from "./bakes.ts";
+import { overrides, verify } from "./delivery.ts";
+import { analyze, timeline } from "./review.ts";
 import { render } from "./render.ts";
-import { skills } from "./skills.ts";
+import { searchSkills, skills } from "./skills.ts";
 
 const help = `asd3d ${version}   TypeScript 3D projects
 
-  asd3d skills [topic]    Learn the workflow and explore examples
+  asd3d skills [topic] [--search WORDS]    Learn the workflow and explore examples
   asd3d init PROJECT.asd3d [--empty]
   asd3d add PROJECT.asd3d asset ID FILE
   asd3d add PROJECT.asd3d script ID [FILE]
@@ -32,10 +34,18 @@ const help = `asd3d ${version}   TypeScript 3D projects
   asd3d native operators [FILTER]
   asd3d native operator ID
   asd3d native describe PATH
+  asd3d verify MANIFEST.json
   asd3d doctor
   asd3d bake PROJECT.asd3d --scene ID [--size N] [--samples N] [--device metal|cpu]
   asd3d bake PROJECT.asd3d --scene ID --object NAME --pass normal [--from HIGH]
   asd3d bake PROJECT.asd3d --shot ID
+  asd3d preview PROJECT.asd3d --shot ID [--frames 1,12,24] [--cameras main,top]
+      [--sizes 480x270,270x480] [--object NAME] [--region x,y,w,h] [--columns N] [--watch]
+  asd3d benchmark PROJECT.asd3d --shot ID [--frames 1:3] [--repeat N] [--hair]
+  asd3d compare REFERENCE IMAGE [--mode side|overlay|diff] [--opacity 0.5] [--threshold 0] [--out DIRECTORY]
+  asd3d review PROJECT.asd3d --shot ID [--frames 1,2.5,5:12] [--subframes N]
+      [--object NAME] [--camera NAME] [--at x,y] [--region x,y,w,h] [--ray x,y,z,dx,dy,dz]
+  asd3d profile PROJECT.asd3d --shot ID [--frame N | --frames 1,10]
   asd3d render PROJECT.asd3d (--shot ID | --all) [options]
 
 Prune removes inactive video frames, including --keep-frames and resume data.
@@ -52,6 +62,10 @@ Bake options
 Render options
   --frame N           Render one frame as a separate PNG
   --samples N         Override render sample count
+  --sample-overrides  Per-frame samples, e.g. 1:3=4,8=24 for one video shot
+  --sequence          Publish numbered PNGs with a verified manifest, skip MP4
+  --depth 8|16        PNG bit depth
+  --manifest          Write a timing and integrity report beside the output
   --scale PERCENT     Preview at 1–100% resolution
   --engine ENGINE     cycles (default) or eevee (requires Metal)
   --device DEVICE     auto (Metal if available), cpu or metal
@@ -63,7 +77,7 @@ Render options
   --resume            Reuse finished frames of an unchanged video
   --verbose           Stream worker and FFmpeg output to stderr
 
-Use --json for machine-readable results. Only render trusted projects.
+Use --json for machine-readable results. Only preview, benchmark, review, profile, bake or render trusted projects.
 Rendering executes TypeScript and replaces completed outputs of the same name.`;
 
 const flags = {
@@ -71,6 +85,7 @@ const flags = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
   empty: { type: "boolean" },
+  search: { type: "string" },
   source: { type: "string" },
   ref: { type: "string" },
   scene: { type: "string" },
@@ -79,6 +94,21 @@ const flags = {
   shot: { type: "string" },
   all: { type: "boolean" },
   frame: { type: "string" },
+  cameras: { type: "string" },
+  sizes: { type: "string" },
+  columns: { type: "string" },
+  mode: { type: "string" },
+  opacity: { type: "string" },
+  threshold: { type: "string" },
+  watch: { type: "boolean" },
+  repeat: { type: "string" },
+  hair: { type: "boolean" },
+  frames: { type: "string" },
+  subframes: { type: "string" },
+  camera: { type: "string" },
+  at: { type: "string" },
+  region: { type: "string" },
+  ray: { type: "string" },
   samples: { type: "string" },
   scale: { type: "string" },
   object: { type: "string" },
@@ -93,6 +123,10 @@ const flags = {
   verbose: { type: "boolean" },
   "dry-run": { type: "boolean" },
   legacy: { type: "boolean" },
+  "sample-overrides": { type: "string" },
+  sequence: { type: "boolean" },
+  depth: { type: "string" },
+  manifest: { type: "boolean" },
   resume: { type: "boolean" },
   "keep-frames": { type: "boolean" },
 } as const;
@@ -143,8 +177,12 @@ async function main(args: string[]) {
       }
   };
   if (cmd === "skills") {
-    check(input === undefined ? 1 : 2);
-    const lesson = skills(input);
+    check(
+      input === undefined ? 1 : 2,
+      ...(input === undefined ? ["search"] : []),
+    );
+    const lesson =
+      v.search !== undefined ? searchSkills(v.search) : skills(input);
     return output(lesson.data, lesson.text);
   }
   if (cmd === "native") {
@@ -176,6 +214,36 @@ async function main(args: string[]) {
     );
   }
   if (!input) throw new Error("Missing argument. Run asd3d --help");
+  if (cmd === "compare") {
+    check(3, "mode", "out", "opacity", "threshold");
+    const { compare } = await import("./images.ts");
+    const fraction = z.coerce.number().min(0).max(1);
+    const result = compare(
+      input,
+      kind!,
+      z.enum(["side", "overlay", "diff"]).parse(v.mode ?? "side"),
+      fraction.parse(v.opacity ?? 0.5),
+      v.out,
+      fraction.optional().parse(v.threshold),
+    );
+    if (!result.pass) process.exitCode = 2;
+    return output(
+      result,
+      result.path +
+        "  " +
+        result.changed +
+        " changed pixels, RMS " +
+        result.rms.toFixed(6),
+    );
+  }
+  if (cmd === "verify") {
+    check(2);
+    const result = await verify(input);
+    return output(
+      result,
+      "Verified " + result.frames + " frame(s) for " + result.shot,
+    );
+  }
   if (cmd === "schema") {
     check(2);
     return output(schema(input));
@@ -204,17 +272,159 @@ async function main(args: string[]) {
     ];
     return output(result, lines.join("\n"));
   }
-  if (!["add", "validate", "inspect", "list", "render", "bake"].includes(cmd!))
+  if (
+    ![
+      "add",
+      "validate",
+      "inspect",
+      "list",
+      "render",
+      "bake",
+      "review",
+      "profile",
+      "preview",
+      "benchmark",
+    ].includes(cmd!)
+  )
     throw new Error(`Unknown command: ${cmd}`);
   const lib = loadProject(input, { allowMissingRefs: cmd === "add" });
   const jobOptions = () => ({
     out: v.out,
     verbose: v.verbose,
     json: v.json,
-    frame: integer("frame", v.frame, 0, 1048574),
-    samples: integer("samples", v.samples, 1, 16777216),
+    frame: integer("frame", v.frame, 0, maxFrame),
+    samples: integer("samples", v.samples, 1, maxSamples),
     device: z.enum(["auto", "cpu", "metal"]).optional().parse(v.device),
   });
+  const renderOptions = () => ({
+    engine: z.enum(["cycles", "eevee"]).optional().parse(v.engine),
+    baked: v.baked,
+    bakes: v.bakes,
+    simCache: v["sim-cache"],
+  });
+  const shotFlags = [
+    "shot",
+    "frame",
+    "verbose",
+    "engine",
+    "device",
+    "baked",
+    "sim-cache",
+    "bakes",
+  ] as const;
+  const selectShot = () => {
+    if (!v.shot) throw Error("Expected --shot ID");
+    if (v.frames && v.frame) throw Error("Choose --frames or --frame");
+    return v.shot;
+  };
+  const coords = (value: string) =>
+    value.split(",").map((x) => (x.trim() ? Number(x) : NaN));
+  if (cmd === "preview" || cmd === "benchmark") {
+    check(
+      2,
+      ...shotFlags,
+      "frames",
+      "out",
+      "cameras",
+      "sizes",
+      "object",
+      "region",
+      "samples",
+      "scale",
+      ...(cmd === "preview" ? ["columns", "watch"] : ["repeat", "hair"]),
+    );
+    const id = selectShot();
+    if (v.sizes && v.scale) throw Error("Choose --sizes or --scale");
+    const { preview, watchPreview } = await import("./preview.ts");
+    const common = jobOptions();
+    const opts = {
+      ...common,
+      frames: v.frames,
+      cameras: v.cameras,
+      sizes: v.sizes,
+      object: v.object,
+      region: v.region
+        ? z
+            .tuple([
+              z.int().nonnegative(),
+              z.int().nonnegative(),
+              z.int().positive(),
+              z.int().positive(),
+            ])
+            .parse(coords(v.region))
+        : undefined,
+      ...renderOptions(),
+      scale:
+        integer("scale", v.scale, 1, 100) ??
+        (cmd === "preview" && !v.sizes ? 25 : undefined),
+      samples: common.samples ?? (cmd === "preview" ? 4 : undefined),
+      hair: v.hair,
+      repeats:
+        cmd === "benchmark"
+          ? (integer("repeat", v.repeat, 1, 100) ?? 3)
+          : undefined,
+      columns: integer("columns", v.columns, 1, 512),
+    };
+    const run = async (revision?: string) => {
+      const result = await preview(
+        revision ? loadProject(input) : lib,
+        id,
+        opts,
+        revision,
+      );
+      if (v.watch && v.json) console.log(JSON.stringify(result));
+      else
+        output(
+          result,
+          cmd === "preview" && "path" in result ? result.path : undefined,
+        );
+    };
+    return v.watch ? watchPreview(lib.root, run) : run();
+  }
+  if (cmd === "review" || cmd === "profile") {
+    check(
+      2,
+      ...shotFlags,
+      "frames",
+      "subframes",
+      ...(cmd === "review" ? ["camera", "object", "at", "region", "ray"] : []),
+    );
+    const id = selectShot();
+    const resource = lib.get("shot:" + id);
+    if (resource.kind !== "shot") throw Error("Expected a shot");
+    const shot = v.camera
+      ? { ...resource.data, camera: v.camera }
+      : resource.data;
+    const frames = timeline(
+      shot,
+      v.frames ?? v.frame,
+      integer("subframes", v.subframes, 1, 100),
+      cmd === "profile",
+    );
+    const n = z.number();
+    const report = await analyze(
+      lib,
+      shot,
+      {
+        ...jobOptions(),
+        ...renderOptions(),
+      },
+      {
+        kind: cmd,
+        frames,
+        object: v.object,
+        at: v.at ? z.tuple([n, n]).parse(coords(v.at)) : undefined,
+        region: v.region
+          ? z.tuple([n, n, n.positive(), n.positive()]).parse(coords(v.region))
+          : undefined,
+        ray: v.ray
+          ? z.tuple([n, n, n, n, n, n]).parse(coords(v.ray))
+          : undefined,
+      },
+    );
+    if (!report.pass) process.exitCode = 2;
+    return output(report);
+  }
   if (cmd === "bake") {
     check(
       2,
@@ -307,20 +517,17 @@ async function main(args: string[]) {
   }
   check(
     2,
-    "shot",
+    ...shotFlags,
     "all",
-    "frame",
     "out",
-    "engine",
-    "device",
     "samples",
     "scale",
-    "verbose",
     "resume",
     "keep-frames",
-    "baked",
-    "bakes",
-    "sim-cache",
+    "sample-overrides",
+    "depth",
+    "sequence",
+    "manifest",
   );
   if (!!v.shot === !!v.all)
     throw new Error("Choose exactly one of --shot ID or --all");
@@ -336,14 +543,23 @@ async function main(args: string[]) {
     (v.frame !== undefined || !shots.some((s) => s.type === "video"))
   )
     throw new Error("--resume and --keep-frames require a video render");
+  const shot = shots[0]!;
+  if (v["sample-overrides"] && (v.all || v.frame || shot.type !== "video"))
+    throw Error("--sample-overrides requires one full video shot");
   const results = await render(lib, shots, {
+    overrides:
+      v["sample-overrides"] && shot.type === "video"
+        ? overrides(v["sample-overrides"], shot)
+        : undefined,
+    depth: v.depth
+      ? (Number(z.enum(["8", "16"]).parse(v.depth)) as 8 | 16)
+      : undefined,
+    sequence: v.sequence,
+    manifest: v.manifest,
     ...jobOptions(),
     scale: integer("scale", v.scale, 1, 100),
-    engine: z.enum(["cycles", "eevee"]).optional().parse(v.engine),
+    ...renderOptions(),
     keepFrames: v["keep-frames"],
-    baked: v.baked,
-    bakes: v.bakes,
-    simCache: v["sim-cache"],
     resume: v.resume,
   });
   output(results, results.map((r) => r.path).join("\n"));

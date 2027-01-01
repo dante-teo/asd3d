@@ -6,6 +6,7 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
+import { deliver } from "./delivery.ts";
 import { loadBakes } from "./bakes.ts";
 import { framePath, openWorkspace, outputPath } from "./cache.ts";
 import { version } from "../package.json";
@@ -79,15 +80,30 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
   const jobs = shots.map((shot) => plan(lib, shot, opts));
   const dest = outputPath(lib.root, opts.out);
   const renderer = engine();
-  const encoder = jobs.some((job) => job.video) ? ffmpeg() : undefined;
-  const digest = encoder ? await fingerprint(lib) : undefined;
+  if (opts.sequence && jobs.some((j) => !j.video))
+    throw Error("--sequence requires a video shot");
+  if (opts.depth && jobs.some((j) => j.format !== "png"))
+    throw Error("--depth requires PNG output");
+  const video = jobs.some((j) => j.video);
+  const encoder = video && !opts.sequence ? ffmpeg() : undefined;
+  const digest = video || opts.manifest ? await fingerprint(lib) : undefined;
+  const depth = opts.depth ?? 8;
   mkdirSync(dest, { recursive: true });
   const out = realpathSync(dest);
   const results = [];
   for (const job of jobs) {
     const caches = await loadBakes(lib, job, opts, renderer.commit);
     const hash = new Bun.CryptoHasher("sha256")
-      .update(JSON.stringify({ digest, job, renderer, caches }))
+      .update(
+        JSON.stringify({
+          digest,
+          job,
+          renderer,
+          caches,
+          depth,
+          overrides: opts.overrides,
+        }),
+      )
       .digest("hex")
       .slice(0, 20);
     const { dir: work, close } = openWorkspace(
@@ -102,22 +118,36 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
     let success = false;
     try {
       const metadata = await runJob(
-        { ...job, ...caches },
+        { ...job, ...caches, depth, overrides: opts.overrides },
         work,
         renderer,
         opts,
       );
       for (let i = job.start; i <= job.end; i++)
         if (!statSync(frame(i)).size) throw new Error("Empty frame " + i);
-      if (job.video)
-        await run(encode(job, encoder!, work), work, !!opts.verbose);
-      const staged = job.video ? join(work, "result.mp4") : frame(job.start);
-      if (!statSync(staged).size) throw new Error("Empty render output");
-      renameSync(staged, target);
+      if (!opts.sequence) {
+        if (job.video)
+          await run(encode(job, encoder!, work), work, !!opts.verbose);
+        const staged = job.video ? join(work, "result.mp4") : frame(job.start);
+        if (!statSync(staged).size) throw new Error("Empty render output");
+        renameSync(staged, target);
+      }
+      const delivery =
+        opts.sequence || opts.manifest
+          ? await deliver(
+              job,
+              work,
+              target,
+              metadata,
+              hash,
+              job.format === "exr" ? 16 : depth,
+              !!opts.sequence,
+            )
+          : { path: target };
       success = true;
       results.push({
         shot: job.shot.id,
-        path: target,
+        ...delivery,
         frames: job.end - job.start + 1,
         ...job.settings,
         ...metadata,

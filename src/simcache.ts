@@ -108,6 +108,13 @@ function describe(nodes: Nodes, ctx: Frame) {
     const values = { ...n } as Record<string, unknown>;
     delete values.material;
     delete values.group;
+    if ("mesh" in n && n.skin)
+      inputs.add(objectPath("rig" in n.skin ? n.skin.rig : n.skin.transfer));
+    if ("bones" in n)
+      for (const constraint of Object.values(n.ik ?? {})) {
+        inputs.add(objectPath(constraint.target));
+        if (constraint.pole) inputs.add(objectPath(constraint.pole));
+      }
     if ("model" in n && n.clip !== undefined)
       values.time = n.time ?? ctx.seconds;
     const input = JSON.stringify([name, parents, values], (_, value) => {

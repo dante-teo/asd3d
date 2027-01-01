@@ -21,7 +21,10 @@ export const lightmapPath = (directory: string) => join(directory, "lighting.exr
 
 const ownerFile = ".asd3d-owner";
 const lockFile = "running";
+export const receiptFile = ".asd3d-receipts";
+export const pendingManifest = ".asd3d-manifest.tmp";
 const scratch = new Set([
+  pendingManifest,
   "done.json",
   "job.json",
   "render.png",
@@ -68,7 +71,7 @@ function removeEmpty(dir: string) {
 type Video = { shot: string; hash: string; start: number; end: number };
 
 // A renderer can recover its own scratch files after a stale lock was cleared.
-// Prune only accepts frame files and the ownership marker.
+// Prune only accepts frames, receipts and the ownership marker.
 function inspectCache(
   dir: string,
   root: string,
@@ -89,6 +92,8 @@ function inspectCache(
     if (name === ownerFile) {
       if (stat.size !== Buffer.byteLength(root) || readFileSync(file, "utf8") !== root)
         return { reason: "different project" };
+    } else if (name === receiptFile && (marked || video)) {
+      frames.push(file);
     } else if (/^\d{7}\.png$/.test(name)) {
       if (video) {
         const frame = Number(name.slice(0, 7));

@@ -1,5 +1,12 @@
+import { placeNodes } from "./placement.ts";
 import { z } from "zod";
-import type { Nodes, Node, Frame, Changes } from "../runtime/asd3d.ts";
+import type {
+  Nodes,
+  Node,
+  Frame,
+  Changes,
+  Measurements,
+} from "../runtime/asd3d.ts";
 import type { JobInputs } from "./jobs.ts";
 import { join } from "node:path";
 import { id } from "./schema.ts";
@@ -72,6 +79,77 @@ const material = z.union([
     normalStrength: number.nonnegative().optional(),
     nodes: graph.optional(),
     alpha: unit.optional(),
+    textureAlpha: z.boolean().optional(),
+    subsurface: unit.optional(),
+    subsurfaceScale: positive.optional(),
+    coat: unit.optional(),
+    coatRoughness: unit.optional(),
+    anisotropy: unit.optional(),
+    displacement: z
+      .strictObject({
+        map: id,
+        scale: number,
+        midlevel: unit.optional(),
+        method: z.enum(["bump", "displacement", "both"]).optional(),
+      })
+      .optional(),
+    mapping: z
+      .strictObject({
+        coordinates: z.enum(["UV", "Object", "Generated"]).optional(),
+        offset: vec.optional(),
+        rotate: vec.optional(),
+        scale: z.union([positive, size]).optional(),
+      })
+      .optional(),
+    micro: z
+      .strictObject({
+        scale: positive,
+        depth: positive,
+        strength: unit.optional(),
+      })
+      .optional(),
+    wear: z
+      .strictObject({
+        color,
+        amount: unit.optional(),
+        scale: positive.optional(),
+        roughness: unit.optional(),
+      })
+      .optional(),
+    layers: z
+      .array(
+        z.strictObject({
+          mask: z.union([
+            unit,
+            id,
+            z.strictObject({
+              from: z.string().min(1),
+              socket: z.union([z.string(), z.int().nonnegative()]).optional(),
+            }),
+          ]),
+          color,
+          metal: unit.optional(),
+          roughness: unit.optional(),
+          transmission: unit.optional(),
+        }),
+      )
+      .optional(),
+    toon: z
+      .strictObject({
+        shadow: color.optional(),
+        steps: z.int().min(2).max(32).optional(),
+        direction: vec
+          .refine((d) => d.some(Boolean), "Expected a direction")
+          .optional(),
+      })
+      .optional(),
+    rim: z
+      .strictObject({
+        color,
+        power: positive.optional(),
+        strength: number.nonnegative().optional(),
+      })
+      .optional(),
   }),
 ]);
 const transform = {
@@ -79,15 +157,30 @@ const transform = {
   rotate: vec.optional(),
   scale: z.union([positive, size]).optional(),
 };
+const placement = {
+  ...transform,
+  anchors: z.record(z.string().min(1), vec).optional(),
+  pivot: z.union([vec, z.string().min(1)]).optional(),
+  attach: z
+    .strictObject({
+      to: z.string().min(1),
+      anchor: z.string().min(1),
+      own: z.string().min(1).optional(),
+    })
+    .optional(),
+};
 const namedStack = z
   .record(z.string().min(1), z.looseObject({ type: z.string().min(1) }))
   .optional();
 const settings = z.record(z.string(), nativeValue);
 const shape = {
   cache: z.boolean().optional(),
-  ...transform,
+  ...placement,
   bake: z.boolean().optional(),
   modifiers: namedStack,
+  outline: z
+    .strictObject({ width: positive, color: color.optional() })
+    .optional(),
   constraints: namedStack,
   rigid: z.union([z.enum(["active", "passive"]), settings]).optional(),
   cloth: settings.optional(),
@@ -204,7 +297,36 @@ const grid = z
       ),
     "Each grid needs one value per cell and nonnegative finite values",
   );
+const boneName = z
+  .string()
+  .min(1)
+  .refine((n) => Buffer.byteLength(n) <= 63, "Bone names must fit 63 bytes");
 const kinds = {
+  bones: z.strictObject({
+    ...placement,
+    bones: z.record(
+      boneName,
+      z.strictObject({
+        head: vec,
+        tail: vec,
+        parent: boneName.optional(),
+        roll: number.optional(),
+      }),
+    ),
+    pose: z.record(boneName, z.strictObject(transform)).optional(),
+    ik: z
+      .record(
+        boneName,
+        z.strictObject({
+          target: z.string().min(1),
+          pole: z.string().min(1).optional(),
+          angle: number.optional(),
+          chain: z.int().min(0).max(255).optional(),
+          influence: unit.optional(),
+        }),
+      )
+      .optional(),
+  }),
   points: z
     .strictObject({
       ...transform,
@@ -294,6 +416,17 @@ const kinds = {
     edges: z.array(z.tuple([index, index])).optional(),
     cornerUV: z.array(z.tuple([number, number])).optional(),
     smooth: z.boolean().optional(),
+    skin: z
+      .union([
+        z.strictObject({
+          rig: z.string().min(1),
+          weights: z.record(boneName, z.array(unit)),
+        }),
+        z.strictObject({ transfer: z.string().min(1) }),
+      ])
+      .optional(),
+    shapes: z.record(boneName, z.array(vec)).optional(),
+    morph: z.record(boneName, unit).optional(),
     uv: z.array(z.tuple([number, number])).optional(),
   }),
   text: z.strictObject({
@@ -304,26 +437,77 @@ const kinds = {
     size: positive.optional(),
     depth: positive.optional(),
   }),
+  svg: z.strictObject({
+    ...shape,
+    svg: id,
+    width: positive.optional(),
+    depth: number.nonnegative().optional(),
+    segments,
+  }),
+  image: z.strictObject({
+    ...shape,
+    image: id,
+    width: positive.optional(),
+    height: positive.optional(),
+    decal: z
+      .strictObject({
+        on: z.string().min(1),
+        offset: number.optional(),
+        divisions: divisions.optional(),
+      })
+      .optional(),
+  }),
   model: z.strictObject({
     ...shape,
     model: id,
     clip: z.string().optional(),
     time: number.nonnegative().optional(),
   }),
+  strands: z.strictObject({
+    ...placement,
+    strands: z.array(z.array(vec).min(2)).min(1),
+    radius: z
+      .union([positive, z.tuple([positive, number.nonnegative()])])
+      .optional(),
+    density: unit.optional(),
+    seed: z.int().optional(),
+    material: material.optional(),
+  }),
+  instances: z.strictObject({
+    ...placement,
+    instances: z.record(z.string(), z.unknown()),
+    placements: z.array(z.strictObject(transform)).min(1),
+  }),
   group: z.strictObject({
-    ...transform,
+    ...placement,
     bake: z.boolean().optional(),
     group: z.record(z.string(), z.unknown()),
   }),
-  camera: z.strictObject({
-    camera: vec,
-    active: z.boolean().optional(),
-    target: vec.optional(),
-    fov: positive.lt(180).optional(),
-    ortho: positive.optional(),
-    aperture: number.nonnegative().optional(),
-    focus: positive.optional(),
-  }),
+  camera: z
+    .strictObject({
+      camera: vec,
+      active: z.boolean().optional(),
+      target: z.union([vec, z.string().min(1)]).optional(),
+      fit: z
+        .union([z.string().min(1), z.array(z.string().min(1)).min(1)])
+        .optional(),
+      anchor: z.tuple([unit, unit]).optional(),
+      margin: number.min(0).lt(0.5).optional(),
+      landmarks: z
+        .array(z.tuple([vec, z.tuple([number, number])]))
+        .min(2)
+        .optional(),
+      fov: positive.lt(180).optional(),
+      ortho: positive.optional(),
+      aperture: number.nonnegative().optional(),
+      focus: z.union([positive, z.string().min(1)]).optional(),
+    })
+    .refine(
+      (n) =>
+        (!n.landmarks || !n.fit) &&
+        (n.fit || (!n.anchor && n.margin === undefined)),
+      "Use fit with optional margin and anchor, or landmarks",
+    ),
   light: z.strictObject({
     light: vec,
     bake: z.boolean().optional(),
@@ -373,9 +557,46 @@ export function validateNodes(nodes: Nodes, path = "scene") {
     const parsed = kinds[kind].safeParse(node);
     if (!parsed.success)
       throw new Error(label + ": " + z.prettifyError(parsed.error));
+    if ("instances" in node) {
+      if (
+        ![
+          "mesh",
+          "box",
+          "sphere",
+          "cylinder",
+          "torus",
+          "plane",
+          "tube",
+          "text",
+          "svg",
+        ].some((k) => Object.hasOwn(node.instances, k)) ||
+        Object.keys(node.instances).some(
+          (k) =>
+            k !== "material" &&
+            (Object.hasOwn(shape, k) ||
+              ["skin", "shapes", "morph"].includes(k)),
+        )
+      )
+        throw Error(label + ": expected a single static shape prototype");
+      validateNodes({ prototype: node.instances }, label);
+    }
     if ("group" in node) validateNodes(node.group, label);
     if ("mesh" in node) {
       const { mesh, faces = [], edges = [], uv, cornerUV } = node;
+      for (const [key, points] of Object.entries(node.shapes ?? {}))
+        if (key === "Basis" || points.length !== mesh.length)
+          throw Error(
+            label +
+              ": shape keys need one point per vertex and a name other than Basis",
+          );
+      for (const key of Object.keys(node.morph ?? {}))
+        if (!Object.hasOwn(node.shapes ?? {}, key))
+          throw Error(label + ": missing shape " + key);
+      if (node.skin && "weights" in node.skin) {
+        const values = Object.values(node.skin.weights);
+        if (!values.length || values.some((row) => row.length !== mesh.length))
+          throw Error(label + ": skin needs one weight per vertex per bone");
+      }
       const valid = (i: number) => i < mesh.length;
       if (
         faces.some((f) => !f.every(valid) || new Set(f).size !== f.length) ||
@@ -431,9 +652,14 @@ export function applyShot(base: Nodes, changes: Changes): Nodes {
 
 export async function loadEntries(job: JobInputs) {
   const load = async (file: string) => {
-    const entry = (await import(join(job.root, file))).default;
+    const module = await import(join(job.root, file));
+    const entry = module.default;
     if (!entry) throw new Error(file + ": expected a default export");
-    return (ctx: Frame) => (typeof entry === "function" ? entry(ctx) : entry);
+    return {
+      evaluate: (ctx: Frame) =>
+        typeof entry === "function" ? entry(ctx) : entry,
+      measurements: module.measurements as Measurements | undefined,
+    };
   };
   const setup = await load(job.scripts[0]!);
   const animate = job.scripts[1] ? await load(job.scripts[1]) : undefined;
@@ -447,13 +673,17 @@ export async function loadEntries(job: JobInputs) {
     if (!ref.startsWith("scene:") && file?.endsWith(".ts"))
       modules.set(ref, await load(file));
   const { shot, settings } = job;
-  const start = shot.type === "video" ? shot.start : job.start;
-  const end = shot.type === "video" ? shot.end : start;
-  return async (frame: number) => {
+  return async (
+    frame: number,
+    override?: Partial<Pick<Frame, "samples" | "width" | "height">>,
+  ) => {
+    const start = shot.type === "video" ? shot.start : frame;
+    const end = shot.type === "video" ? shot.end : start;
     const fragments = new Map<string, Nodes>();
     const pending = new Set<string>();
     const ctx: Frame = {
       ...settings,
+      ...override,
       root: job.root,
       task: job.bake?.kind ?? "render",
       baked: !!job.lighting,
@@ -474,7 +704,7 @@ export async function loadEntries(job: JobInputs) {
         if (pending.has(ref)) throw new Error("Recursive use: " + ref);
         if (!fragments.has(ref)) {
           pending.add(ref);
-          const nodes = module(ctx);
+          const nodes = module.evaluate(ctx);
           if (nodes instanceof Promise)
             throw new Error(ref + ": shared fragments must be synchronous");
           record(nodes, ref);
@@ -484,10 +714,13 @@ export async function loadEntries(job: JobInputs) {
         return fragments.get(ref)!;
       },
     };
-    const base: Nodes = await setup(ctx);
+    const base: Nodes = await setup.evaluate(ctx);
     return {
-      base,
-      nodes: applyShot(base, animate ? await animate(ctx) : {}),
+      base: job.lighting || job.analysis ? placeNodes(base) : base,
+      nodes: placeNodes(
+        applyShot(base, animate ? await animate.evaluate(ctx) : {}),
+      ),
+      measurements: animate?.measurements,
       ctx,
     };
   };

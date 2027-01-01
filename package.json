@@ -12,18 +12,20 @@
   },
   "scripts": {
     "check": "bun --bun run tsc --noEmit",
-    "test": "bun test ./tests/project.test.ts ./tests/api.test.ts",
+    "test": "bun test ./tests/project.test.ts ./tests/api.test.ts ./tests/modeling.test.ts ./tests/spatial.test.ts ./tests/review.test.ts",
     "build": "bun build --target=bun --minify src/cli.ts --outfile dist/asd3d",
     "engine": "bun engine/native/build.ts",
     "finder": "bash platform/macos/register.sh",
     "test:metal": "ASD3D_REQUIRE_METAL=1 bun run test:render",
-    "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts ./tests/physics.test.ts",
+    "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts ./tests/physics.test.ts ./tests/production.test.ts",
     "compile": "bun build --compile --minify src/cli.ts --outfile dist/asd3d-standalone"
   },
   "dependencies": {
     "jpeg-js": "^0.4.4",
+    "linkedom": "^0.18.15",
     "pngjs": "^7.0.0",
     "three": "^0.188.0",
+    "three-mesh-bvh": "^0.10.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

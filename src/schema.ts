@@ -1,4 +1,8 @@
+import { rule } from "./rules.ts";
 import { z } from "zod";
+
+export const maxFrame = 1_048_574;
+export const maxSamples = 16_777_216;
 
 const idPattern = "[a-z0-9][a-z0-9_-]{0,79}";
 
@@ -31,7 +35,7 @@ const settings = {
   width: z.int().min(4).max(65536).optional(),
   height: z.int().min(4).max(65536).optional(),
   fps: z.int().min(1).max(32767).optional(),
-  samples: z.int().min(1).max(16777216).optional(),
+  samples: z.int().min(1).max(maxSamples).optional(),
   engine: z.enum(["cycles", "eevee"]).optional(),
   device: z.enum(["auto", "cpu", "metal"]).optional(),
 };
@@ -43,9 +47,10 @@ const capture = {
   camera: z.string().min(1).optional(),
   baked: z.boolean().optional(),
   simCache: z.boolean().optional(),
+  checks: z.array(rule).optional(),
   params: z.record(z.string(), z.unknown()).optional(),
 };
-const frame = z.int().min(0).max(1048574);
+const frame = z.int().min(0).max(maxFrame);
 
 export const schemas = {
   project: z.strictObject({

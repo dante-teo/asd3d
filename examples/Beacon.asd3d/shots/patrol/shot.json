@@ -1,0 +1,10 @@
+{
+  "id":"patrol", "scene":"scene:quay", "type":"video", "start":1, "end":48, "script":"move.ts",
+  "checks":[
+    {"check":"custom","metric":"compassWidth","minimum":0.04},
+    {"check":"camera","maxMove":0.55,"maxTurn":4,"maxLens":2},
+    {"check":"clearance","subject":"keeper.lantern","other":"plinth","minimum":0.2},
+    {"check":"framing","subject":"keeper.face","margin":0.03},
+    {"check":"screenMotion","subject":"keeper.compass","maxPixels":30}
+  ]
+}

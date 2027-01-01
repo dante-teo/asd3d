@@ -1,6 +1,8 @@
+import { maxFrame } from "./schema.ts";
 import { namedItem } from "./rna.ts";
 import { bakeTexture } from "./texture.ts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { SceneSnapshot, type Snapshot } from "./spatial.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,7 +16,8 @@ import {
 } from "../runtime/asd3d.ts";
 export type Command = Record<string, unknown>;
 export type MeshSize = { vertices: number; corners: number };
-export type Session = Native & {
+export type Session = Omit<Native, "spatial"> & {
+  spatial(): Promise<SceneSnapshot>;
   capture(
     mesh: string,
     file: string,
@@ -80,6 +83,16 @@ export async function direct(
     return queue;
   }
   const api: Session = {
+    async spatial() {
+      const dir = mkdtempSync(join(tmpdir(), "asd3d-snapshot-"));
+      try {
+        const snapshot = join(dir, "geometry.bin");
+        const info = (await flush({ snapshot })) as Snapshot;
+        return new SceneSnapshot(info, readFileSync(snapshot));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
     bake: (object, options) => bakeTexture(api, [object], options),
     capture: (capture, file, uv, dual) =>
       flush({ capture, file, uv, dual }) as Promise<MeshSize>,
@@ -122,7 +135,7 @@ export async function direct(
         !Number.isInteger(to) ||
         from > to ||
         from < 0 ||
-        to > 1048574
+        to > maxFrame
       )
         throw Error("Invalid simulation frame range");
       pending.push({ simulate: from, to });

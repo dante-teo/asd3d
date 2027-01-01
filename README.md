@@ -57,6 +57,23 @@ The [Fluids](examples/Fluids.asd3d) example drives the bundled Mantaflow C++ sol
 ./asd3d render examples/Fluids.asd3d --shot flow --frame 26 --engine eevee
 ```
 
+## Review a moving subject
+
+[Beacon](examples/Beacon.asd3d) builds a lantern keeper from reusable parts, a filled SVG and linked meshes. The patrol shot checks that the compass spans at least 4% of the image width, the face stays in frame and the lantern clears the plinth. It also limits camera motion and the compass’s speed on screen.
+
+```sh
+./asd3d validate examples/Beacon.asd3d
+./asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
+./asd3d profile examples/Beacon.asd3d --shot hero
+./asd3d preview examples/Beacon.asd3d --shot patrol --frames 1,24,48 --cameras main,close --sizes 320x240
+./asd3d render examples/Beacon.asd3d --shot patrol --manifest
+./asd3d verify examples/Beacon.renders/patrol.mp4.json
+```
+
+The patrol review above checks 48 frames and 47 midpoints. Selecting just `--frame 24` leaves both motion checks undersampled. The [review report](docs/project.md#assertions-in-shotjson) explains which checks need more samples.
+
+Only preview, review, profile, benchmark, bake or render trusted projects. These commands execute TypeScript. Review measures evaluated geometry and reports failed or undersampled checks with exit code 2. Check the actual pixels with `preview` and `compare`. See [shot review](docs/project.md#shot-review) and [preview and delivery](docs/project.md#preview-and-delivery).
+
 ## Bake the set once
 
 [Gallery](examples/Gallery.asd3d) has a fixed set and a moving sculpture. Bake static lighting with Cycles on Metal, then reuse one HDR atlas for both EEVEE shots.
@@ -70,7 +87,7 @@ Use `--pass indirect` on the bake to keep direct lighting and moving shadows liv
 
 ## Built-in agent skill
 
-Run `./asd3d skills` or request a topic directly. The guide works offline without a project or renderer. Add `--json` for an index or Markdown lesson content.
+Run `./asd3d skills` or request a topic directly. Search the embedded API and project guide with `./asd3d skills --search "camera path"`. The guide works offline without a project or renderer. Add `--json` for an index or Markdown lesson content.
 
 | Topic | Use |
 | --- | --- |
@@ -82,6 +99,9 @@ Run `./asd3d skills` or request a topic directly. The guide works offline withou
 | `physics` | Simulate liquids, smoke, fire, cloth and rigid or soft bodies |
 | `shots` | Animate, cut between cameras and vary a shot |
 | `render`, `resume` | Preview, export and recover video |
+| `modeling` | Create meshes, instances, character rigs, hair and materials |
+| `review` | Direct cameras, query geometry and check shot continuity |
+| `delivery` | Make contact sheets, compare images and verify exports |
 
 See the [project guide](docs/project.md) for the full contract.
 
@@ -107,6 +127,10 @@ In `shots/reverse/animate.ts`, change `180` to `-180`. Only the copy changes. Ed
 | `--samples 4` | Override samples per pixel for this invocation |
 | `--engine cycles\|eevee` | Choose Cycles or EEVEE. EEVEE requires Metal |
 | `--device auto\|cpu\|metal` | Auto selects Metal when available, then CPU. Explicit Metal fails if unavailable |
+| `--sample-overrides 1:3=4,8=24` | Vary samples for selected frames of one video |
+| `--sequence` | Publish numbered PNGs and a verified manifest in a fresh directory |
+| `--depth 16` | Render 16-bit PNGs. Encoded H.264 video remains 8-bit |
+| `--manifest` | Write a sidecar with timing and integrity data for a still or movie |
 | `--keep-frames` | Retain intermediate PNGs in the hidden frame directory |
 | `--resume` | Reuse completed PNGs from an unchanged video job |
 | `--out DIRECTORY` | Write deliverables outside the source package |
@@ -140,7 +164,7 @@ bun run test:metal
 
 The source launcher, Bun bundle and standalone executable use the same versioned `dist/native/` directory. Keep `native/` beside the distributed CLI. The standalone binary embeds Bun. See [engine maintenance](engine/README.md). Rendering tests also require ffprobe.
 
-Three.js supplies geometry and model loaders. pngjs and jpeg-js decode textures. The native renderer handles PNG, JPEG and EXR output. Zod checks manifests and node fields. Generated projects import only the local API. They need no dependency installation.
+Three.js supplies geometry and model loaders. three-mesh-bvh accelerates triangle queries and weight transfer. linkedom provides the document parser for local SVG paths. pngjs and jpeg-js decode textures and comparison images. The native renderer handles PNG, JPEG and EXR output. Zod checks manifests and node fields. Generated projects import only the local API. They need no dependency installation.
 
 Run `bun run finder` on macOS to register the optional Finder helper. Double-clicking a package reveals the manifest without running code. Use **Show Package Contents** to edit it.
 

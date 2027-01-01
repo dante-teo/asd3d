@@ -14,6 +14,10 @@ export interface Options {
   engine?: "cycles" | "eevee";
   device?: "auto" | "cpu" | "metal";
   resume?: boolean;
+  sequence?: boolean;
+  depth?: 8 | 16;
+  overrides?: Record<string, number>;
+  manifest?: boolean;
   keepFrames?: boolean;
   baked?: boolean;
   bakes?: string;
@@ -96,7 +100,33 @@ export type BakeRequest =
     };
 export type CacheSelection = { lighting?: LightCache; simulation?: string };
 
-export type JobInputs = Job & CacheSelection & { bake?: BakeRequest };
+export type Analysis = {
+  kind: "review" | "profile";
+  frames: number[];
+  object?: string;
+  at?: [number, number];
+  region?: [number, number, number, number];
+  ray?: [number, number, number, number, number, number];
+};
+export type Preview = {
+  tiles: {
+    frame: number;
+    width: number;
+    height: number;
+    camera?: string;
+    density?: number;
+  }[];
+  object?: string;
+  region?: [number, number, number, number];
+};
+export type JobInputs = Job &
+  CacheSelection & {
+    preview?: Preview;
+    depth?: 8 | 16;
+    overrides?: Record<string, number>;
+    bake?: BakeRequest;
+    analysis?: Analysis;
+  };
 type Renderer = ReturnType<typeof engine>;
 export type Work = JobInputs & {
   work: string;

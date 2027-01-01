@@ -1,0 +1,5 @@
+{
+  "version": 2,
+  "name": "The Harbor Keeper",
+  "defaults": { "width": 1024, "height": 768, "samples": 24, "fps": 24 }
+}

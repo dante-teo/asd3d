@@ -146,6 +146,8 @@ patch("source/creator/CMakeLists.txt", (s) =>
       'set(SRC\n  "' +
         join(here, "bridge.cc") +
         '"\n  "' +
+        join(here, "spatial.cc") +
+        '"\n  "' +
         join(here, "mesh.cc") +
         '"\n  "' +
         join(here, "volume.cc") +

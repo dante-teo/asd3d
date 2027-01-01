@@ -10,6 +10,7 @@ import {
 import {
   output,
   ref,
+  type Finish,
   type Frame,
   type Graph,
   type Maps,
@@ -17,10 +18,11 @@ import {
   type Output,
   type Value,
 } from "../runtime/asd3d.ts";
+import { finishGraph } from "./finish.ts";
 import { wire, type Command } from "./native.ts";
 
 type Bitmap = { data: Uint8Array; width: number; height: number };
-export type Surface = {
+export type Surface = Finish & {
   color: number[];
   metal: number;
   rough: number;
@@ -38,7 +40,11 @@ export type Surface = {
   packed?: boolean;
 };
 export const hasMaps = (m: Surface) =>
-  !!m.texture || Object.values(m.maps ?? {}).some(Boolean);
+  (!!m.texture ||
+    !!m.displacement ||
+    m.layers?.some((l) => typeof l.mask === "string") ||
+    Object.values(m.maps ?? {}).some(Boolean)) &&
+  (m.mapping?.coordinates ?? "UV") === "UV";
 
 // Resolve asset IDs and embedded images once. Color and data uses of the same
 // file need separate Blender images because color space belongs to the image.
@@ -112,6 +118,25 @@ export function materialLibrary(
       ior: p.ior ?? 1.5,
       alpha: p.alpha ?? 1,
       nodes: p.nodes,
+      subsurface: p.subsurface,
+      subsurfaceScale: p.subsurfaceScale,
+      coat: p.coat,
+      coatRoughness: p.coatRoughness,
+      anisotropy: p.anisotropy,
+      mapping: p.mapping,
+      wear: p.wear,
+      micro: p.micro,
+      toon: p.toon,
+      rim: p.rim,
+      textureAlpha: p.textureAlpha,
+      displacement: p.displacement
+        ? { ...p.displacement, map: ctx.asset(p.displacement.map) }
+        : undefined,
+      layers: p.layers?.map((layer) => ({
+        ...layer,
+        mask:
+          typeof layer.mask === "string" ? ctx.asset(layer.mask) : layer.mask,
+      })),
       texture: p.texture ? ctx.asset(p.texture) : undefined,
       normalStrength: p.normalStrength,
       maps,
@@ -151,8 +176,28 @@ export function materialLibrary(
       materials.set(key, id);
       const tree = id + ".node_tree";
       const spec = surfaceNodes(m, image);
+      if (m.displacement)
+        commands.push({
+          set: id,
+          args: {
+            displacement_method: (
+              m.displacement.method ?? "bump"
+            ).toUpperCase(),
+          },
+        });
+      const surface = spec["Material Output"]?.inputs?.Surface;
+      for (const [name, edit] of Object.entries(m.nodes ?? {})) {
+        const original = spec[name];
+        const inputs = { ...original?.inputs, ...edit.inputs };
+        if (
+          name === "Lit surface" &&
+          surface &&
+          (inputs[0] as Output)?.from === "Principled BSDF"
+        )
+          inputs[0] = surface;
+        spec[name] = { ...original, ...edit, inputs };
+      }
       wire(commands, tree, spec, alias);
-      if (m.nodes) wire(commands, tree, m.nodes, alias);
     }
     commands.push({
       call: ob + ".data.materials.append",
@@ -176,7 +221,11 @@ function surfaceNodes(
     if (!node) {
       node = "Map " + loaded.size;
       loaded.set(id, node);
-      graph[node] = { type: "ShaderNodeTexImage", fields: { image: ref(id) } };
+      graph[node] = {
+        type: "ShaderNodeTexImage",
+        fields: { image: ref(id) },
+        inputs: m.mapping ? { Vector: output("Texture mapping") } : undefined,
+      };
     }
     return node;
   }
@@ -249,6 +298,11 @@ function surfaceNodes(
   const metal = maps.metal ?? maps.orm;
   const inputs: Record<string, Input> = {
     "Base Color": base,
+    "Subsurface Weight": m.subsurface ?? 0,
+    "Subsurface Scale": m.subsurfaceScale ?? 0.05,
+    "Coat Weight": m.coat ?? 0,
+    "Coat Roughness": m.coatRoughness ?? 0.03,
+    Anisotropic: m.anisotropy ?? 0,
     Alpha: alpha,
     IOR: m.ior,
     "Emission Color":
@@ -287,5 +341,6 @@ function surfaceNodes(
     inputs.Normal = output("Normal map");
   }
   graph["Principled BSDF"] = { inputs };
+  finishGraph(graph, m, tex);
   return graph;
 }

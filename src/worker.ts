@@ -1,3 +1,6 @@
+import { objectPath } from "./rna.ts";
+import { monitors } from "./checks.ts";
+import { inspectFrame } from "./profile.ts";
 import { nativeFrame, nativeSession, type Command } from "./native.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +11,7 @@ import {
   mkdtempSync,
   rmSync,
 } from "node:fs";
-import { PNG } from "pngjs";
+import { receipts, type Timing } from "./delivery.ts";
 import { compiler, renderSettings, sampleCommand } from "./geometry.ts";
 import { framePath, lightmapPath } from "./cache.ts";
 import { loadEntries } from "./nodes.ts";
@@ -18,14 +21,32 @@ import { recordFrame, cachedFrame } from "./simcache.ts";
 import { bakeTexture } from "./texture.ts";
 import { lightingNodes, bakeLightmap, type Atlas } from "./lighting.ts";
 
-function complete(path: string, width: number, height: number) {
-  if (!existsSync(path)) return false;
-  try {
-    const image = PNG.sync.read(readFileSync(path));
-    return image.width === width && image.height === height;
-  } catch {
-    return false;
+function crop(w: number, h: number, region?: [number, number, number, number]) {
+  if (!region) return { use_border: false };
+  const [x, y, width, height] = region;
+  if (
+    x < 0 ||
+    y < 0 ||
+    width <= 0 ||
+    height <= 0 ||
+    x + width > w ||
+    y + height > h
+  )
+    throw Error("Region exceeds preview size");
+  // The native renderer multiplies float32 borders by the frame size
+  // and truncates. Keep integers such as 29/77 from losing a pixel.
+  function border(pixel: number, size: number) {
+    const value = Math.fround(pixel / size);
+    return Math.fround(value * size) < pixel ? (pixel + 0.125) / size : value;
   }
+  return {
+    use_border: true,
+    use_crop_to_border: true,
+    border_min_x: border(x, w),
+    border_max_x: border(x + width, w),
+    border_min_y: border(h - y - height, h),
+    border_max_y: border(h - y, h),
+  };
 }
 
 type Context = {
@@ -206,9 +227,38 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
   let hardware: string | undefined;
   let session: Awaited<ReturnType<typeof nativeSession>> | undefined;
   try {
-    for (let frame = job.start; frame <= job.end; frame++) {
-      const path = framePath(work, frame, job.format);
-      if (job.resume && complete(path, width, height)) continue;
+    const { analysis, preview, depth = 8 } = job;
+    const log =
+      job.video && !analysis && !preview
+        ? receipts(work, job.resume, { width, height, depth })
+        : undefined;
+    const timings: Timing[] = [];
+    const checks = monitors(
+      analysis?.kind === "review" ? (job.shot.checks ?? []) : [],
+    );
+    const frames: unknown[] = [];
+    const count =
+      analysis?.frames.length ??
+      preview?.tiles.length ??
+      job.end - job.start + 1;
+    for (let index = 0; index < count; index++) {
+      const tile = preview?.tiles[index];
+      const frame = analysis?.frames[index] ?? tile?.frame ?? job.start + index;
+      const camera = tile?.camera ?? job.shot.camera;
+      const requested = job.overrides?.[frame] ?? samples;
+      const started = performance.now();
+      const path = framePath(work, tile ? index : frame, job.format);
+      const reused = log?.reuse(frame, path);
+      if (reused) {
+        timings.push({
+          frame,
+          samples: requested,
+          reused: true,
+          sha256: reused,
+          elapsedMs: performance.now() - started,
+        });
+        continue;
+      }
       console.error(
         "ASD3D " +
           job.shot.id +
@@ -220,7 +270,11 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
           device +
           ")",
       );
-      const { base, nodes, ctx } = await evaluate(frame);
+      const { base, nodes, ctx, measurements } = await evaluate(frame, {
+        width: tile?.width ?? width,
+        height: tile?.height ?? height,
+        samples: requested,
+      });
       // Blender caches volume grids by absolute path across scene resets.
       // Different frames must never reuse a volume or embedded texture path.
       const frameDir = mkdtempSync(join(scratch, "frame-" + frame + "-"));
@@ -228,16 +282,66 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
         ? cachedFrame(job.simulation, nodes, ctx)
         : undefined;
       const live = job.lighting
-        ? lightingNodes(nodes, job.lighting.atlas, base).nodes
+        ? lightingNodes(nodes, { baked: job.lighting.atlas, base }).nodes
         : nodes;
-      const { commands, programs, bytes } = await compile(
+      const { commands, programs, bytes, parts, strands } = await compile(
         live,
         ctx,
-        job.shot.camera,
+        camera,
         frameDir,
-        { lighting: job.lighting, cache, device },
+        {
+          lighting: job.lighting,
+          cache,
+          device,
+          cameraOptional: !!analysis,
+          hairDensity: tile?.density,
+        },
       );
+      if (tile?.density === 1 && !strands)
+        throw Error("Hair comparison needs a non-empty strands node");
       await Bun.write(join(frameDir, "scene.bin"), bytes);
+      session ??= await nativeSession(
+        renderer.executable,
+        scratch,
+        { device, resources: renderer.resources },
+        job.verbose,
+      );
+      if (analysis) {
+        programs.push(async (b) => {
+          if (job.shot.camera)
+            b.set("scene", { camera: { ref: objectPath(job.shot.camera) } });
+          const snapshot = await b.spatial();
+          checks.sample(snapshot, frame, (name) => {
+            if (
+              !measurements ||
+              !Object.hasOwn(measurements, name) ||
+              typeof measurements[name] !== "function"
+            )
+              throw Error("Missing shot measurement: " + name);
+            return measurements[name]!(snapshot, ctx);
+          });
+          frames.push({
+            frame,
+            ...inspectFrame(snapshot, analysis, base, nodes, parts),
+            elapsedMs: performance.now() - started,
+          });
+        });
+        await session.frame({ commands, finish: [] }, programs);
+        rmSync(frameDir, { recursive: true, force: true });
+        continue;
+      }
+      const isolate = preview?.object;
+      if (isolate)
+        programs.push(async (b) => {
+          const scene = await b.spatial();
+          const keep = new Set(scene.members(isolate));
+          for (const o of scene.objects)
+            if (
+              !keep.has(o.name) &&
+              !["empty", "light", "camera"].includes(o.kind)
+            )
+              b.set(objectPath(o.name), { hide_render: true });
+        });
       const temp = join(work, "render." + job.format);
       rmSync(temp, { force: true });
       const format =
@@ -251,11 +355,11 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
         {
           set: "scene.render",
           args: {
-            ...renderSettings(job.settings),
+            ...renderSettings(ctx),
             filepath: temp,
             use_file_extension: false,
             use_sequencer: false,
-            use_border: false,
+            ...crop(ctx.width, ctx.height, preview?.region),
             use_multiview: false,
           },
         },
@@ -266,24 +370,19 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
             color_mode: "RGB",
             compression: 15,
             quality: 95,
-            color_depth: format === "OPEN_EXR" ? "16" : "8",
+            color_depth: format === "OPEN_EXR" ? "16" : String(depth),
           },
         },
-        sampleCommand(engine, samples),
+        sampleCommand(engine, requested),
       ];
       finish.push(
         { update: true },
         {
-          render: frame,
-          camera: job.shot.camera,
-          alpha: !job.video && format !== "JPEG",
+          render: Math.floor(frame),
+          subframe: frame % 1,
+          camera,
+          alpha: (!job.video || !!preview) && format !== "JPEG",
         },
-      );
-      session ??= await nativeSession(
-        renderer.executable,
-        scratch,
-        { device, resources: renderer.resources },
-        job.verbose,
       );
       const actual = await session.frame({ commands, finish }, programs);
       if (actual?.engine !== engine || actual.device !== device)
@@ -291,12 +390,23 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
       hardware = actual.hardware;
       if (!existsSync(temp))
         throw Error("Native renderer did not produce " + temp);
-      renameSync(temp, path);
+      const sha256 = log?.publish(frame, temp, path);
+      if (!log) renameSync(temp, path);
+      timings.push({
+        frame,
+        samples: requested,
+        reused: false,
+        strands: tile?.density ? strands : undefined,
+        sha256,
+        elapsedMs: performance.now() - started,
+      });
       rmSync(frameDir, { recursive: true, force: true });
     }
     await session?.close();
+    if (analysis) return { frames, checks: checks.report() };
     return {
       device,
+      timings,
       hardware,
       simulation: job.simulation,
       lightingPass: job.lighting?.atlas.pass,

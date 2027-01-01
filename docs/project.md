@@ -16,7 +16,7 @@ A production is a single directory ending in `.asd3d`. JSON describes the depend
 
 Without defaults the CLI uses 1920 × 1080, 24 fps, 32 samples, Cycles and auto device selection. Set `engine` to `"cycles"` or `"eevee"` in project defaults, in a shot manifest, or with `--engine cycles` or `--engine eevee`. Cycles selects Metal when accessible and CPU otherwise. EEVEE requires a Metal graphics device in this build. Explicit Metal and EEVEE requests fail when unavailable. Run `asd3d doctor --json` to see the available engines and the selected native binary.
 
-Keep inputs inside the package. Leave outputs and caches outside. Links, Python files and native documents are rejected. Only render trusted projects. Each shot runs in a new Bun process with your filesystem and network permissions.
+Keep inputs inside the package. Leave outputs and caches outside. Links, Python files and native documents are rejected. Rendering, baking, previewing, benchmarking, review and profiling execute project TypeScript. Only use these commands with trusted projects. Each shot runs in a new Bun process with your filesystem and network permissions.
 
 ## How references work
 
@@ -464,7 +464,15 @@ The copy owns its local files. Swap the two vectors in its move.ts or vary `para
 
 With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or EEVEE) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
 
-On failure, the CLI exits nonzero and writes an object with an `error` string to stderr. Leave off `--verbose` when parsing stderr as JSON. A batch publishes each completed shot independently. If a later shot fails, earlier outputs remain on disk even though the command returns an error. Retry the failed shot by ID.
+When scripting `review` or `compare` with `--json`, keep stdout even when the exit code is 2.
+
+| Exit code | What to read |
+| --- | --- |
+| 0 | Read the report on stdout. Without a threshold, `compare` can succeed even when pixels differ. |
+| 1 | Read the `error` string on stderr. Omit `--verbose` to parse stderr as JSON. |
+| 2 | Read the report on stdout. A review check failed or had too few samples, or the image difference exceeded `--threshold`. |
+
+A batch publishes each completed shot independently. If a later shot fails, earlier outputs remain on disk even though the command returns an error. Retry the failed shot by ID.
 
 ## Resuming video
 
@@ -476,7 +484,7 @@ asd3d render Film.asd3d --shot pan --out ./drafts --scale 50 --samples 4 --resum
 
 The hidden folder `drafts/.pan-<hash>.frames/` holds numbered PNGs. A normal successful render removes them. To retain the sequence after encoding, add `--keep-frames`. Both flags apply to video renders. A single-frame preview writes a separate PNG and leaves the sequence alone.
 
-The frame directory name incorporates a digest of the project's files, CLI implementation, render plan and engine identity. This deliberately invalidates frames when even unrelated package files change. Only use `--resume` for deterministic, independent frames. Use fixed seeds and pre-bake simulations when needed. The digest cannot track undeclared external inputs, hardware changes or code that changes the project during a render. Resume decodes cached PNGs and checks their dimensions. Omit `--resume` for a fresh render.
+The frame directory name incorporates a digest of the project's files, CLI implementation, render plan and engine identity. This deliberately invalidates frames when even unrelated package files change. Only use `--resume` for deterministic, independent frames. Use fixed seeds and pre-bake simulations when needed. The digest cannot track undeclared external inputs, hardware changes or code that changes the project during a render. Resume checks the dimensions, bit depth and SHA-256 receipt of each decoded PNG. Omit `--resume` for a fresh render.
 
 Each video job takes an exclusive lock. After a hard process kill, verify no render is still running before removing a stale lock identified by the CLI. Normal failures release it.
 
@@ -484,4 +492,231 @@ Each video job takes an exclusive lock. After a hard process kill, verify no ren
 
 Use `asd3d prune Film.asd3d --dry-run` to see inactive frame directories and their sizes. Add `--shot ID` to target a single shot and pass the original `--out DIRECTORY` for custom destinations. Omit `--dry-run` to delete those frames, including explicitly kept frames and resume data. Finished deliverables remain available. With `--json`, check `dryRun`, the total `bytes`, the list of `caches` and any `skipped` entries with their reasons. A successful command may still skip locked or unrecognized caches.
 
-Render and prune share the same lock and project ownership checks. Both reject output paths inside project packages. A cache belongs to the absolute project path recorded when rendering. Before moving or renaming a project, finish any interrupted jobs or prune unwanted frames from the old location. Render can adopt older unmarked frames for a matching job. Prune skips unmarked caches unless you specify `--legacy` in the default output directory. Legacy cleanup refuses a symlinked output directory. Preview it first because old caches have no ownership record.
+Render and prune share the same lock and project ownership checks. Both reject output paths inside project packages. A cache belongs to the absolute project path recorded when rendering. Before moving or renaming a project, finish any interrupted jobs or prune unwanted frames from the old location. Render can adopt an unmarked cache for a matching job. It regenerates frames without valid receipts. Prune skips unmarked caches unless you specify `--legacy` in the default output directory. Legacy cleanup refuses a symlinked output directory. Preview it first because old caches have no ownership record.
+
+## Modeling and characters
+
+The [Beacon example](../examples/Beacon.asd3d) builds a small harbor keeper with a brass lantern. Run `asd3d skills --search revolve` to find a helper offline. Import the following functions from the package's own `asd3d.ts`. They produce ordinary named nodes or mesh data, so a shot can patch their fields. Existing projects keep their local API. To opt into the new helpers, compare that file with the one from a fresh `asd3d init` and preserve local edits.
+
+```ts
+import { scene, revolve, ellipse, sweep, spline, alongPath } from "../../asd3d.ts"
+
+const rail = spline([[-2,0,0], [-1,0,1], [1,0,1], [2,0,0]])
+export default scene({
+  handle: { ...sweep(rail, ellipse(.04)), material: "#405466" },
+  studs: { instances: { sphere: .08, material: "#ebb664" }, placements: alongPath(rail, 9) },
+  cup: {
+    ...revolve([[0,0], [.4,0], [.45,.65], [.41,.65], [.36,.05], [0,.05]]),
+    material: { color: "#127481", coat: .4, micro: { scale: 140, depth: .001 } },
+  },
+  main: { camera: [2,-6,2], target: "cup", fit: ["handle","cup"], margin: .1 },
+})
+```
+
+### Profiles, paths and surfaces
+
+| Helper | Meaning |
+| --- | --- |
+| `polygon(points)`, `ellipse(rx,ry?,segments?)`, `roundedRect(w,h,r,steps?)` | Counterclockwise XY sections. Supply simple polygons without holes. The first vertex marks the seam. |
+| `extrude(section,depth)` | Solid extending from local Z zero to depth. |
+| `revolve([[radius,z],...],segments?,caps?)` | Lathe around Z. Start at the bottom. Radius zero is allowed at either end. |
+| `loft(rows,caps?)`, `bridge(a,b,caps?)` | Join matching XYZ rings. Caps default on for loft and off for bridge. Use equal vertex counts and corresponding first vertices. |
+| `profile(keys,ease?)`, `spline(points,closed?)`, `tangentAt(path,t)` | Scalar key curve, Catmull–Rom path and unit tangent. Sample normalized path time from 0 to 1. |
+| `sweep(path,section,options?)`, `ribbon(path,width,options?)` | Transport a cross-section or a flat strip. Options include steps, starting width axis, twist in degrees, constant or time-dependent scale, and sweep caps. |
+| `grid(surface,columns,rows,wrap?)` | Sample a function `(u,v) => [x,y,z]`. Wrap connects the last column to the first. Generated meshes include per-corner UVs. |
+| `surfacePatch(surface,uRange,vRange)`, `normalAt(surface,u,v)`, `offsetSurface(surface,distance)` | Crop a parameter range, measure the normal or offset along normals. Distance may be a function of u and v. |
+| `deform(mesh,move,weight?)` | Return new vertex positions interpolated toward `move(point,index)`. Weights range from 0 to 1. |
+| `scatter(mesh,count,seed)`, `surfaceSampler(mesh)(count,seed)` | Sample local triangle area deterministically. Use triangles or convex faces. Triangulate concave outlines before sampling. Each root has `at` and `normal`. |
+| `onSurface(roots,align?)`, `alongPath(path,count,align?)` | Placement arrays with local +Z along the normal or tangent by default. Path samples use equal parameter intervals. |
+| `seeded(seed)` | A repeatable random-number function. Recreate it for each independent frame. |
+
+Use `{ instances: { box: .1, material: "#eb4" }, placements: [{at:[1,0,0]}, {at:[2,0,0]}] }` to link native object data. Each placement can set at, rotate and scale. The prototype is a static shape, excluding a model, image, rig or simulated mesh. Children are named 0, 1 and so on. Patch the placements array to change the batch. Linked batches and strands stay live during lighting bakes.
+
+A shape or group can declare `anchors: { hinge: [-1,0,0] }` and `pivot: "hinge"` or a local pivot vector. A second node with `attach: { to: "case.door", anchor: "hinge", own: "socket" }` places its named socket at the hinge. Without `own`, the pivot or local origin is used. Its `at` adds an offset in parent space. Attachment paths are absolute within the shot. Resolve authored transforms after shot patches, before modifiers or simulation. Circular attachments fail.
+
+### Rigging and grooming
+
+```ts
+import { scene, grid, clip, groom, scatter } from "../../asd3d.ts"
+
+const flag = grid((u,v) => [u,0,v], 1, 1)
+const wave = clip([[0, { Tip: { rotate: [0,0,-15] } }],
+                   [.5, { Tip: { rotate: [0,0,15] } }],
+                   [1, { Tip: { rotate: [0,0,-15] } }]], true)
+export default scene(({seconds}) => ({
+  rig: { bones: { Root: { head:[0,0,0], tail:[0,0,.5] },
+                  Tip: { parent:"Root", head:[0,0,.5], tail:[0,0,1] } }, pose: wave(seconds) },
+  flag: { ...flag, skin: { rig:"rig", weights:{ Root:[1,1,0,0], Tip:[0,0,1,1] } } },
+  fringe: { ...groom(scatter(flag, 200, 7), {length:.04, variation:.2}), at:[1,0,0], density:.8 },
+  main: { camera: [2,-5,2], target:[1,0,.5] },
+}))
+```
+
+Bones use armature-space head and tail coordinates and optional roll in degrees. Pose maps use local at, rotate and scale. Add `ik: { Tip: { target:"hand", chain:2, pole:"elbow", angle:10, influence:1 } }` to the skeleton. Targets are named objects. Chain zero includes all ancestors. `clip(keys,loop?,ease?)` samples absolute key times. Repeat the opening pose at the last key for a seamless loop. `blendPoses(a,b,t)` interpolates local channels, including Euler angles. `blendClips(a,b,start,overlap)` starts clip B at its time zero and fades from A over the given interval.
+
+Mesh skin weights are arrays in vertex order. Use `skin:{transfer:"body"}` on a garment to inherit a directly weighted mesh's rig and interpolate weights on the nearest world-space rest triangle. Use triangles or convex faces. Mesh `shapes: { Smile: positions }` holds absolute local shape-key positions. Patch `morph: { Smile: .6 }` with values from 0 through 1. Skinned and morphing meshes stay live.
+
+Use `strands: Vec[][]` for native poly curves with at least two points each. Radius accepts a scalar or root and tip radii. `groom(roots, options)` builds tapered paths with length, steps, bend, nearest guide paths, variation and seed. A guide supplies its own length. Node density from 0 to 1 selects a deterministic fraction for preview. Inspect strand and control point counts with `profile`.
+
+### Surface finishes and artwork
+
+Materials accept `subsurface`, `subsurfaceScale`, `coat`, `coatRoughness`, `anisotropy`, `textureAlpha` and the following optional fields. Numeric colors are linear RGB. Asset references must be declared in uses.
+
+| Example | Effect |
+| --- | --- |
+| `mapping:{coordinates:"Generated",scale:3,offset:[0,0,0],rotate:[0,0,30]}` | Transform texture coordinates. Choose UV, Generated or Object. |
+| `displacement:{map:"height",scale:.02,midlevel:.5,method:"both"}` | Non-color height map. Choose bump (default), displacement or both. True Cycles displacement needs fine geometry. |
+| `micro:{scale:90,depth:.001,strength:.2}` | Noise bump over the normal map. |
+| `wear:{color:"#bda772",amount:.35,scale:8,roughness:.8}` | Procedural worn patches on the base color and roughness. |
+| `layers:[{color:"#dc823b",metal:.7,mask:"paint"}]` | Mix additional Principled shaders in order. Use a scalar, a mask asset ID or a shader output as the mask. |
+| `toon:{steps:4,shadow:"#343056",direction:[-1,-2,3]}` | Fixed-direction banded shading, independent of scene lights. |
+| `rim:{color:"#ffb457",power:3,strength:.5}` | Add grazing-angle emission. Use an area light behind the subject for physical rim lighting. |
+
+Set `outline:{width:.01,color:"#171625"}` on a solid mesh to add an inverted hull with a transparent back face. `{svg:"badge",width:.4,depth:.01}` makes centered XY geometry from local filled vector paths with optional extrusion and curve segments. Use a material to color the geometry. Convert text, strokes and references to filled paths first. This loader does not reproduce a browser's CSS or filters. `{image:"label",width:.6}` creates an XY plane with embedded texture alpha and the aspect ratio of a PNG or JPEG. Override height or add `decal:{on:"bottle",divisions:64,offset:.001}` to project along local Z onto a mesh. Orient the plane toward its target. Adjust subdivisions and offset for curved surfaces.
+
+## Shot review
+
+Use `asd3d review` for measurements and `asd3d profile` for evaluated scene cost. Both execute trusted project code in the same fresh worker model as renders. Neither needs to render an image. `inspect`, `validate`, `schema` and `skills` remain execution-free.
+
+```sh
+asd3d review examples/Beacon.asd3d --shot hero --object keeper --at 512,384 --region 480,352,64,64 --json
+asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
+asd3d profile examples/Beacon.asd3d --shot hero --json
+```
+
+### Choosing frame samples
+
+Review defaults to the full shot. Profile defaults to the first frame. Use `--frame 12` for one whole frame or `--frames 1,8.5,12:24` for individual times and inclusive ranges. Still shots and precomputed simulation frames require whole frames. Supply the same `--baked`, `--sim-cache` and `--bakes` flags as the render.
+
+For review and profile, `--subframes N` divides each frame interval in a range into N equal steps (1–100). Individual list entries add only the specified times. Beacon’s 48-frame patrol has 47 intervals, so `--subframes 2` evaluates 95 times including both endpoints.
+
+```sh
+asd3d review examples/Beacon.asd3d --shot patrol --object keeper.compass --frames 1.1:1.5,1.3 --subframes 10 --json
+```
+
+This evaluates five times in order, from 1.1 through 1.5. The explicit 1.3 and the range sample count once even if floating-point rounding makes them slightly different.
+
+### Profiling a scene
+
+Profile lists evaluated triangles per mesh, hair density, top-level shader node and texture counts, material users and reasons for inclusion in or exclusion from static lighting. Compare multiple frames to spot changing geometry. Eligibility reflects the sampled scene, so mark moving objects explicitly.
+
+### Camera direction
+
+```ts
+import { shot, cameraPath, smoother } from "../../asd3d.ts"
+export default shot(({t}) => ({
+  main: {
+    ...cameraPath(t, [
+      [0, {camera:[-3,-8,2], fov:32}],
+      [1, {camera:[2,-6,3], fov:28}],
+    ], smoother),
+    target:"product", focus:"product.logo", aperture:.02,
+  },
+}))
+```
+
+A named target follows the evaluated bounds center. Named focus uses projected depth, including when the target differs. The aperture controls depth of field. A camera can also specify `fit:"product"` or an array of subjects. This adjusts lens or orthographic scale and sensor shift to center their projected bounds at `anchor:[.5,.5]` with fractional `margin:.05`. Anchor coordinates run from the top left to the bottom right. Subjects must already be in the clipping range. For a fixed camera pose use `landmarks:[[[0,0,0],[240,180]],[[1,0,0],[360,180]]]` instead of fit. The camera solves zoom and translation by least squares using world positions and top-left pixel coordinates at the requested resolution.
+
+`cameraPath` interpolates camera positions and the same optional target vectors, fov, focus distances, aperture and ortho fields on every pose. Use `easeIn`, `easeOut`, `smooth`, `smoother` or `settle(t,cycles?,damping?)` for progress. `stagger(time,index,delay,duration?)` gives clamped local time. `remap(value,[a,b],[c,d])` converts ranges with extrapolation. Use `clamp` to bound it.
+
+### Read-only spatial queries
+
+Select a review view with `--camera NAME`. Pixel coordinates start at the top left. Use `--object NAME` to narrow the reported `frames[].objects` while keeping the full scene for queries and checks. In `preview`, the same flag isolates geometry.
+
+- `--at x,y` returns the nearest triangle hit or `null`. In the hero example above, the center pixel hits `keeper.body`.
+- `--region x,y,w,h` lists objects whose projected bounds overlap the rectangle. The list can include occluded objects or empty space inside a bounding box. Geometry entirely outside the camera’s near and far planes is excluded. Use `preview --region` to see a crop.
+- `--ray x,y,z,dx,dy,dz` casts a world-space ray from the first three coordinates along the given direction.
+
+A native callback can take its own snapshot after earlier operations. Each snapshot is independent and reads the render dependency graph including modifiers. Automatic camera direction runs after native callbacks, so use the review command to measure final fitted framing.
+
+```ts
+checks: { native: async b => {
+  const s = await b.spatial()
+  const bounds = s.bbox("product")
+  const hit = s.raycast([0,0,4], [0,0,-1], 10)
+  const point = s.project(bounds.center)
+  if (!hit || !point.inside) throw Error("Check placement")
+} }
+```
+
+The snapshot exposes `objects`, `members(name)`, `bbox(name)`, `center(name)`, `within(min,max)`, `project(point,camera?)`, `screenBounds(name,camera?)`, `at(x,y,camera?)`, `region(x,y,w,h,camera?)`, `raycast(origin,direction,maxDistance?,subject?)`, `distance(a,b)` and `visibility(name,grid?,camera?)`. Groups include descendants. World region queries use intersecting bounds. Pixel regions test projected bounds after clipping to the camera’s near and far planes. Framing checks still report any depth clipping. Rays and distances use mesh triangles. Hair, volumes and point clouds provide bounds only. Optical effects, material transparency and compositor edits require checking rendered pixels.
+
+### Assertions in shot.json
+
+Add a `checks` array to a shot and run `review` explicitly. Rendering does not run checks automatically. Each check counts only samples within its inclusive `from` and `to` limits.
+
+| Minimum distinct samples | Check |
+| --- | --- |
+| 1 | Static measurements and custom metrics |
+| 2 | `camera`, `hold`, `motion` or `screenMotion` |
+| 3 | Motion with `maxAcceleration` |
+| 4 | Motion with `maxJerk` |
+
+Read each entry in `checks` on stdout. When `pass` is false, inspect `failures` and the extrema in `metrics` (`minFrame` and `maxFrame`). When `pass` is null, read `samples` and `skipped` and include more times inside the check’s range. Both cases return exit code 2.
+
+For example, `asd3d review examples/Beacon.asd3d --shot patrol --frame 24 --json` passes the compass width, clearance and framing checks. The camera and screen motion checks each need a second sample. Remove `--frame 24` to check the entire patrol.
+
+```json
+"checks": [
+  {"check":"framing","subject":"product","margin":0.08},
+  {"check":"visibility","subject":"product.logo","minimum":0.95,"grid":24},
+  {"check":"hold","subject":"product.logo","from":40,"to":48,"maxPixels":1}
+]
+```
+
+| Check | Measurement and limits |
+| --- | --- |
+| custom | Name a numeric `metric` exported by the shot and set optional `minimum` and `maximum` bounds. |
+| framing | Fractional margin to all four edges and depth clipping. Default margin 0. |
+| visibility | Minimum visible fraction of sampled silhouette, default .95. Samples outside the frame count as invisible. Grid defaults to 16 per axis. |
+| occlusion | Maximum fraction blocked first by `blocker`, default 0. Increase grid for small details. |
+| contact, clearance | Nearest triangle surface gap to `other` in meters. Contact uses maximum tolerance, clearance uses minimum, both default .001. Intersecting surfaces have zero gap. This does not detect full containment. |
+| focus | Requires depth of field. Compare projected subject center depth with focus, using tolerance .01 m by default or `maxBlurPixels` for a perspective thin-lens estimate. |
+| camera | Check active camera changes, `maxMove`, `maxTurn` in degrees, `maxLens` in mm (vertical span for ortho) and `maxFocus` per frame. Use `allowCuts:true` for intentional cuts. |
+| motion, screenMotion | Center speed with `maxSpeed` in meters or `maxPixels` per frame. Optional `maxAcceleration` and `maxJerk` use second and third finite differences. |
+| hold | Maximum pixel displacement from the first sample, default 1. Both hold and screenMotion take `point:"center"` for the projected 3D center or `point:"bounds"` for the center of projected bounds. |
+
+### Custom measurements
+
+For example, add `{"check":"custom","metric":"compassWidth","minimum":0.04}` to the shot's checks. In the shot's TypeScript module, keep the default shot patch and export a named map alongside it.
+
+```ts
+import type { Measurements } from "../../asd3d.ts"
+
+export const measurements: Measurements = {
+  compassWidth(scene, { width }) {
+    const box = scene.screenBounds("keeper.compass")
+    return (box.right - box.left) / width
+  },
+}
+```
+
+Review calls each requested function once per sampled frame in range, after camera direction. Return a finite number. Without limits the report tracks extrema. The manifest contains only a name and limits. Inspection and validation never import the module.
+
+## Preview and delivery
+
+Only run these production commands on trusted projects. Each preview or benchmark uses an isolated worker for the shot. Use `--json` for tile placement, device and timing data.
+
+```sh
+asd3d preview examples/Beacon.asd3d --shot patrol --frames 1,24,48 --cameras main,close --sizes 320x240 --columns 3
+asd3d preview examples/Beacon.asd3d --shot hero --sizes 480x270,270x480 --object keeper
+asd3d preview examples/Beacon.asd3d --shot hero --watch --out drafts
+asd3d compare old.png new.png --mode diff --threshold .01 --out review
+asd3d benchmark examples/Beacon.asd3d --shot hero --scale 25 --samples 4 --repeat 3
+```
+
+Preview uses the first, middle and last frames by default, at 25% and four samples. Select a single frame with `--frame`, or supply `--frames`, including fractional video times. Set `--sizes` instead of scale for exact pixel dimensions. `--object` isolates geometry while keeping lights and cameras. `--region x,y,width,height` crops in top-left pixels of each requested view. A single image has no header. A sheet places frames across columns, then cameras and sizes. Watch mode checks file metadata, reloads the project on changes and writes numbered previews. A failed edit preserves earlier images. Stop with Ctrl-C.
+
+For a scene containing `strands`, run `asd3d benchmark Film.asd3d --shot turn --frame 12 --hair --repeat 2 --sizes 320x240 --samples 4 --json`. Use one frame, view and size. The worker warms up once and then renders 100%, 50% and 25% of the authored density, reversing order on alternate runs. The report lists `warmupMs` separately and excludes that frame from `count`, `timings` and the summary statistics. The sheet shows the first measured pass. The same seed keeps the smaller sets nested. Actual counts vary, especially for small grooms. Compare the sheet, mean milliseconds, percentage saved and normalized RMS difference from the first full-density render before editing your project.
+
+Benchmark defaults to the shot's resolution and samples. Repeated renders report elapsed milliseconds per frame, minimum, mean, median and p95. For a regular benchmark, the first timed frame includes native session startup. Compare runs with equal inputs and devices.
+
+`asd3d compare` takes matching PNG or JPEG dimensions and supports `side`, `overlay` with `--opacity`, and `diff`. It reports changed pixels, maximum 8-bit channel error and normalized RGBA root mean square error. `--threshold 0` requires matching decoded 8-bit pixels. Exceeding the threshold returns 2 and publishes the visualization. Use file verification for byte-exact delivery checks.
+
+```sh
+asd3d render examples/Beacon.asd3d --shot patrol --sequence --depth 16 --sample-overrides 1:3=8,48=48 --json
+asd3d render examples/Beacon.asd3d --shot hero --manifest
+asd3d verify examples/Beacon.renders/hero.png.json
+```
+
+`--sequence` publishes a fresh directory of numbered PNGs with a verified manifest, skipping MP4 encoding. Use the returned manifest path with `verify` after copying. `--depth 8|16` selects PNG depth, including intermediate frames. H.264 export still uses 8-bit YUV. `--sample-overrides` accepts disjoint frames or ranges of one video shot. Overrides reach TypeScript and the native renderer. `--manifest` writes a sidecar for an image or movie. Timings include actual sample counts and reuse flags. Verification checks the published file digest, or the sequence's frame order, dimensions, bit depth and per-frame digests. It never imports project code. Resuming now requires a matching SHA-256 receipt for each cached PNG. Missing or damaged receipts cause a fresh render of the affected frames. Pruning frame caches leaves published sequences alone.

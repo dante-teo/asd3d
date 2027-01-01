@@ -1,0 +1,465 @@
+import { expect, test } from "bun:test";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+import { init } from "../src/create.ts";
+
+const integration = test.skipIf(!process.env.ASD3D_INTEGRATION);
+function cli(...args: string[]) {
+  const result = Bun.spawnSync([
+    process.execPath,
+    "src/cli.ts",
+    ...args,
+    "--json",
+  ]);
+  if (result.exitCode !== 0 && result.exitCode !== 2)
+    throw Error(args.join(" ") + "\n" + result.stderr);
+  return JSON.parse(result.stdout.toString());
+}
+function fixture(
+  source: string,
+  run: (root: string, dir: string) => void,
+  checks: unknown[] = [],
+) {
+  const dir = mkdtempSync(join(tmpdir(), "asd3d-feature-"));
+  try {
+    const root = init(join(dir, "Tests.asd3d"));
+    writeFileSync(join(root, "scenes/studio/setup.ts"), source);
+    writeFileSync(
+      join(root, "shots/turn/shot.json"),
+      JSON.stringify({
+        id: "turn",
+        type: "video",
+        scene: "scene:studio",
+        start: 3,
+        end: 5,
+        width: 96,
+        height: 64,
+        samples: 1,
+        checks,
+      }),
+    );
+    run(root, dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+integration(
+  "render graph queries use evaluated modifiers, subframes, masks and a directed camera",
+  () => {
+    fixture(
+      `
+    import { scene } from "../../asd3d.ts"
+    export default scene(({frame})=>({
+      main:{camera:[0,-8,0],target:"hero",fit:"hero",margin:.12,anchor:[.4,.5],active:true,aperture:.05},
+      top:{camera:[0,0,6],ortho:4},
+      hero:{group:{block:{box:1,bevel:.1}},at:[frame-3,0,0]},
+      occluder:{box:.14,at:[0,-1,0]},
+      floor:{plane:8,at:[0,0,-.5]},
+      key:{light:[2,-3,4],power:500,size:2},
+    }))
+  `,
+      (root) => {
+        // Measurement code belongs to the trusted shot module, never the manifest.
+        const shot = join(root, "shots/turn/shot.json");
+        const data = JSON.parse(readFileSync(shot, "utf8"));
+        data.script = "move.ts";
+        data.checks.push({
+          check: "custom",
+          metric: "positionError",
+          maximum: 0.0001,
+        });
+        writeFileSync(shot, JSON.stringify(data));
+        writeFileSync(
+          join(root, "shots/turn/move.ts"),
+          `
+          export default {}
+          export const measurements = {
+            positionError(s, frame) { return Math.abs(s.center("hero")[0] - (frame.frame - 3)) }
+          }
+        `,
+        );
+        const report = cli(
+          "review",
+          root,
+          "--shot",
+          "turn",
+          "--subframes",
+          "2",
+          "--object",
+          "hero",
+          "--at",
+          "38,32",
+          "--ray",
+          "0,-4,0,0,1,0",
+          "--region",
+          "12,10,68,50",
+        );
+        if (!report.pass)
+          throw Error(
+            JSON.stringify(report.checks.filter((r: any) => !r.pass)),
+          );
+        expect(report.frames).toHaveLength(5);
+        expect(report.checks.at(-1)).toMatchObject({
+          check: "custom",
+          samples: 5,
+          pass: true,
+        });
+        expect(
+          report.checks.find((c: any) => c.check === "hold").metrics
+            .displacement.max,
+        ).toBeGreaterThan(1);
+        const [first, half] = report.frames;
+        expect(first.at.name).toBe("occluder");
+        expect(first.ray.name).toBe("occluder");
+        expect(first.region).toContain("hero.block");
+        expect(half.objects[0].bounds.center[0]).toBeCloseTo(0.5);
+        const screen = half.objects[0].screen;
+        expect((screen.left + screen.right) / 192).toBeCloseTo(0.4);
+        expect(screen.top / 64).toBeCloseTo(0.12);
+        const p = cli("profile", root, "--shot", "turn");
+        expect(p.frames[0].meshes[0].triangles).toBeGreaterThan(12);
+        expect(p.frames[0].baking).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: "hero.block",
+              eligible: true,
+              reason: "static mesh",
+            }),
+            expect.objectContaining({
+              name: "key",
+              eligible: false,
+              reason: "lighting source",
+            }),
+            expect.objectContaining({
+              name: "main",
+              eligible: false,
+              reason: "excluded node type",
+            }),
+          ]),
+        );
+        expect(p.frames[0].materials[0].users).toContain("hero.block");
+        const failed = cli("review", root, "--shot", "turn", "--camera", "top");
+        expect(failed.pass).toBeFalse();
+        expect(
+          failed.checks.find((c: any) => c.check === "focus").pass,
+        ).toBeFalse();
+        const preview = cli(
+          "preview",
+          root,
+          "--shot",
+          "turn",
+          "--frames",
+          "3,3.5",
+          "--cameras",
+          "main,top",
+          "--sizes",
+          "96x64,64x96",
+          "--samples",
+          "1",
+        );
+        expect(preview.tiles).toHaveLength(8);
+        expect(
+          preview.tiles.map(
+            (t: { width: number; camera: string; frame: number }) => [
+              t.width,
+              t.camera,
+              t.frame,
+            ],
+          ),
+        ).toEqual(
+          [96, 64].flatMap((width) =>
+            ["main", "top"].flatMap((camera) =>
+              [3, 3.5].map((frame) => [width, camera, frame]),
+            ),
+          ),
+        );
+        const crop = cli(
+          "preview",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "4",
+          "--sizes",
+          "100x80",
+          "--object",
+          "hero",
+          "--region",
+          "5,5,70,60",
+        );
+        expect(crop).toMatchObject({ width: 70, height: 60 });
+        // Both 29 / 77 and 45 / 77 round down at native float precision.
+        const oddCrop = cli(
+          "preview",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "4",
+          "--sizes",
+          "77x77",
+          "--region",
+          "29,10,31,22",
+        );
+        expect(oddCrop).toMatchObject({ width: 31, height: 22 });
+        const bench = cli(
+          "benchmark",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "4",
+          "--repeat",
+          "2",
+        );
+        expect(bench.count).toBe(2);
+        expect(bench.medianMs).toBeGreaterThan(0);
+      },
+      [
+        { check: "framing", subject: "hero", margin: 0.1 },
+        { check: "visibility", subject: "hero", minimum: 0.9 },
+        {
+          check: "occlusion",
+          subject: "hero",
+          blocker: "occluder",
+          maximum: 0.08,
+        },
+        { check: "contact", subject: "hero", other: "floor" },
+        {
+          check: "clearance",
+          subject: "hero",
+          other: "occluder",
+          minimum: 0.4,
+        },
+        { check: "focus", subject: "hero", maxBlurPixels: 1 },
+        { check: "motion", subject: "hero", maxSpeed: 1.1, maxJerk: 0.1 },
+        {
+          check: "screenMotion",
+          subject: "hero",
+          point: "bounds",
+          maxPixels: 0.001,
+        },
+        { check: "camera", maxTurn: 9 },
+        { check: "hold", subject: "hero", maxPixels: 2 },
+      ],
+    );
+  },
+  90000,
+);
+
+integration(
+  "poses, IK, transferred weights, shape keys, native strands and linked data",
+  () => {
+    fixture(
+      `
+    import {scene,grid,scatter,groom} from "../../asd3d.ts"
+    const patch=grid((u,v)=>[u-.5,0,v],1,1)
+    export default scene({
+      main:{camera:[0,-7,1],target:[0,0,1]},
+      goal:{group:{},at:[1,0,1]},
+      skeleton:{bones:{base:{head:[0,0,0],tail:[0,0,1]},end:{head:[0,0,1],tail:[0,0,2],parent:"base"}},
+        ik:{end:{target:"goal",chain:2}}},
+      other:{bones:{joint:{head:[0,0,0],tail:[0,0,1]}},pose:{joint:{at:[.5,0,0]}}},
+      body:{...patch,skin:{rig:"other",weights:{joint:[1,1,1,1]}}},
+      cloth:{...patch,at:[0,-.1,0],skin:{transfer:"body"}},
+      glove:{...patch,at:[0,0,1],skin:{rig:"skeleton",weights:{end:[1,1,1,1]}}},
+      morph:{...patch,shapes:{smile:patch.mesh.map(([x,y,z])=>[x,y,z+1])},morph:{smile:.25}},
+      hair:{...groom(scatter(patch,100,18),{seed:3,variation:.2}),density:.5},
+      set:{instances:{sphere:.13},placements:[{at:[1,0,0]},{at:[2,0,0]}]},
+      check:{native:async b=>{
+        const a=await b.get('data.objects["set.0"].data.name')
+        if(a!==await b.get('data.objects["set.1"].data.name')) throw Error('Duplicated geometry')
+        const s=await b.spatial()
+        if(Math.abs(s.center("morph")[2]-.75)>.001) throw Error('Shape key')
+      }}
+    })
+  `,
+      (root) => {
+        const report = cli("review", root, "--shot", "turn", "--frame", "3");
+        const center = (name: string) =>
+          report.frames[0].objects.find((o: any) => o.name === name).bounds
+            .center;
+        expect(center("body")[0]).toBeCloseTo(0.5);
+        expect(center("cloth")[0]).toBeCloseTo(0.5);
+        expect(center("morph")[2]).toBeCloseTo(0.75);
+        expect(center("glove")[0]).toBeGreaterThan(0.2);
+        const hair = cli("profile", root, "--shot", "turn").frames[0]
+          .strands[0];
+        expect(hair.strands).toBeGreaterThan(25);
+        expect(hair.strands).toBeLessThan(75);
+        expect(hair.points).toBe(hair.strands * 6);
+        const bench = cli(
+          "benchmark",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "3",
+          "--hair",
+          "--repeat",
+          "2",
+        );
+        expect(bench.count).toBe(6);
+        expect(bench.timings).toHaveLength(6);
+        expect(bench.tiles.map((t: { density: number }) => t.density)).toEqual([
+          1, 0.5, 0.25, 0.25, 0.5, 1,
+        ]);
+        expect(bench.warmupMs).toBeGreaterThan(0);
+        expect(bench.results[0].strands).toBe(hair.strands);
+        expect(bench.results[0].rms).toBe(0);
+        expect(bench.results[1].strands).toBeLessThan(hair.strands);
+        expect(bench.results[2].strands).toBeLessThan(bench.results[1].strands);
+        expect(bench.results[2].runs).toHaveLength(2);
+        expect(bench.timings[0].strands).toBe(bench.timings[5].strands);
+        expect(existsSync(bench.path)).toBeTrue();
+        const [still] = cli("render", root, "--shot", "turn", "--frame", "4");
+        expect(existsSync(still.path)).toBeTrue();
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "verified 16-bit delivery rejects substituted PNGs and repairs just that cached frame",
+  () => {
+    fixture(
+      `
+    export default ({frame})=>({main:{camera:[0,-5,1]},cube:{box:1,at:[frame-4,0,0]}})
+  `,
+      (root) => {
+        const args = [
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--sequence",
+          "--depth",
+          "16",
+          "--sample-overrides",
+          "4=3",
+          "--keep-frames",
+        ];
+        const [first] = cli(...args);
+        expect(first.timings.map((t: any) => t.samples)).toEqual([1, 3, 1]);
+        expect(readFileSync(join(first.path, "0000003.png"))[24]).toBe(16);
+        expect(cli("verify", first.manifest).valid).toBeTrue();
+        for (const dir of [first.path, first.frameDirectory])
+          copyFileSync(join(dir, "0000003.png"), join(dir, "0000004.png"));
+        const invalid = Bun.spawnSync([
+          process.execPath,
+          "src/cli.ts",
+          "verify",
+          first.manifest,
+        ]);
+        expect(invalid.success).toBeFalse();
+        expect(invalid.stderr.toString()).toContain("integrity");
+        const [second] = cli(...args, "--resume");
+        expect(second.timings.map((t: any) => t.reused)).toEqual([
+          true,
+          false,
+          true,
+        ]);
+        expect(cli("verify", second.manifest).frames).toBe(3);
+        cli("prune", root);
+        expect(existsSync(second.frameDirectory)).toBeFalse();
+        expect(existsSync(second.manifest)).toBeTrue();
+        const [still] = cli(
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "4",
+          "--manifest",
+        );
+        expect(cli("verify", still.manifest).valid).toBeTrue();
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "landmark fit, real shader stacks, outline, SVG, image planes and decals",
+  () => {
+    fixture(
+      `
+    export default {
+      eye:{camera:[0,-5,0],landmarks:[[[-1,0,0],[24,34]],[[1,0,0],[72,34]]]},
+      l:{light:[-2,-4,4],size:4,power:600},
+      badge:{svg:"mark",width:1,depth:.08,rotate:[90,0,0],at:[-1,0,0],
+        material:{color:"#ff7744",toon:{steps:3},rim:{color:"#392a44"}},outline:{width:.02}},
+      globe:{sphere:.7,at:[1,0,0],material:{color:"#39ae80",subsurface:.1,coat:.2,anisotropy:.2,
+        micro:{scale:12,depth:.01},wear:{color:"#ef9955"},layers:[{color:"#3174af",mask:"art"}],
+        displacement:{map:"art",scale:.001},mapping:{scale:2}}},
+      sticker:{image:"art",width:.6,at:[1,-.8,0],rotate:[90,0,0],decal:{on:"globe"}},
+      card:{image:"art",width:1,at:[0,0,-1],rotate:[90,0,0]},
+    }
+  `,
+      (root, dir) => {
+        const art = join(dir, "art.png"),
+          mark = join(dir, "mark.svg");
+        const p = new PNG({ width: 16, height: 8 });
+        p.data.fill(Buffer.from([250, 208, 65, 255]));
+        writeFileSync(art, PNG.sync.write(p));
+        writeFileSync(
+          mark,
+          '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L100 0 L100 70 L0 70 Z"/></svg>',
+        );
+        cli("add", root, "asset", "art", art);
+        cli("add", root, "asset", "mark", mark);
+        writeFileSync(
+          join(root, "scenes/studio/scene.json"),
+          JSON.stringify({
+            id: "studio",
+            uses: ["asset:art", "asset:mark"],
+            script: "setup.ts",
+          }),
+        );
+        const report = cli("review", root, "--shot", "turn", "--frame", "3");
+        const object = (name: string) =>
+          report.frames[0].objects.find((o: any) => o.name === name);
+        const card = object("card");
+        expect(card.bounds.size[2]).toBeCloseTo(0.5);
+        expect(card.screen.left).toBeCloseTo(36);
+        expect(card.screen.right).toBeCloseTo(60);
+        expect((card.screen.top + card.screen.bottom) / 2).toBeCloseTo(58);
+        expect(object("sticker").bounds.size[1]).toBeGreaterThan(0.03);
+        expect(object("badge").bounds.size[0]).toBeGreaterThan(0.99);
+        for (const engine of process.env.ASD3D_REQUIRE_METAL
+          ? ["cycles", "eevee"]
+          : ["cycles"]) {
+          const [render] = cli(
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--frame",
+            "3",
+            "--engine",
+            engine,
+            "--samples",
+            "4",
+          );
+          const pixels = PNG.sync.read(readFileSync(render.path));
+          const sample = (x: number, y: number, c: number) =>
+            pixels.data[(y * 96 + x) * 4 + c]!;
+          expect(sample(24, 34, 0)).toBeGreaterThan(sample(24, 34, 2));
+          expect(sample(72, 34, 0)).toBeGreaterThan(sample(72, 34, 2));
+        }
+      },
+    );
+  },
+  120000,
+);

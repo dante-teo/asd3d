@@ -1,3 +1,5 @@
+// @ts-expect-error Bun embeds the project API as text.
+import api from "../runtime/asd3d.ts" with { type: "text" };
 import guide from "../docs/project.md" with { type: "text" };
 import setup from "../runtime/starter.txt" with { type: "text" };
 import animate from "../runtime/animate.txt" with { type: "text" };
@@ -135,6 +137,28 @@ to render every shot. Matching files in Film.renders are replaced on success.
 projects. Check with --dry-run and only delete cached frames on request.`,
     sections: ["## Resuming video"],
   },
+  {
+    id: "modeling",
+    summary:
+      "Build meshes, scatter instances, animate rigs and finish surfaces",
+    intro:
+      "Import the geometry and animation helpers from your package's asd3d.ts. Start with a small mesh and inspect it before adding detail.",
+    sections: ["## Modeling and characters"],
+  },
+  {
+    id: "review",
+    summary: "Direct cameras and measure framing, contact and motion",
+    intro:
+      "Run asd3d validate before using review or profile on trusted projects.",
+    sections: ["## Shot review"],
+  },
+  {
+    id: "delivery",
+    summary: "Compare previews, benchmark shots and verify exported frames",
+    intro:
+      "Use asd3d preview to check trusted shots before exporting. Keep deliverables outside the project.",
+    sections: ["## Preview and delivery"],
+  },
 ];
 
 export function guideSections(markdown: string, headings: string[]) {
@@ -163,7 +187,7 @@ function lessonContent({
 }
 
 export function skills(id?: string) {
-  const usage = "asd3d skills [topic] [--json]";
+  const usage = "asd3d skills [topic | --search WORDS] [--json]";
   if (id === undefined) {
     const topics = lessons.map(({ id, summary }) => ({ id, summary }));
     const list = topics.map(
@@ -182,5 +206,63 @@ export function skills(id?: string) {
   return {
     data: { id, summary, content },
     text: `# ${summary}\n\n${content}\n\nAll topics: asd3d skills`,
+  };
+}
+
+// Index the embedded source and guide only. This works offline, even in an
+// empty directory or when no native installation is present.
+
+export function searchSkills(query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) throw Error("Enter an API name or topic");
+  const rows: { section: string; text: string; score: number }[] = [];
+  function add(section: string, line: string, bonus = 0) {
+    const lower = line.toLowerCase();
+    if (
+      !terms.every(
+        (term) => lower.includes(term) || section.toLowerCase().includes(term),
+      )
+    )
+      return;
+    const score =
+      bonus +
+      terms.reduce((n, t) => n + Number(lower.includes(t)), 0) +
+      Number(lower.includes(terms.join(" ")));
+    rows.push({ section, text: line.trim(), score });
+  }
+  let section = "Project";
+  for (const line of guide.split("\n")) {
+    if (line.startsWith("#")) section = line.replace(/^#+ /, "");
+    if (line.trim().length > 4 && !line.startsWith("```")) add(section, line);
+  }
+  let block = "";
+  // Join wrapped function declarations, including overloads, without
+  // indexing their implementation as public API.
+  const declarations = (api as string).replace(
+    /^export function [^\n]*\(\n[\s\S]*?^\)[^\n]*/gm,
+    (signature) => signature.replace(/\s*\n\s*/g, " "),
+  );
+  let inFunction = false;
+  for (const line of declarations.split("\n")) {
+    if (line.startsWith("export "))
+      inFunction = line.startsWith("export function");
+    else if (inFunction) continue;
+    const key = /^export (?:type|interface|function|const) (\w+)/.exec(
+      line,
+    )?.[1];
+    if (key) block = key;
+    if (key || /^ +\w+\??[:(]/.test(line)) {
+      if (!terms.some((t) => line.toLowerCase().includes(t))) continue;
+      add("asd3d.ts / " + block, line, key ? 3 : 1);
+    }
+  }
+  const results = rows
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 24)
+    .map(({ section, text }) => ({ section, text }));
+  return {
+    data: { query, results },
+    text:
+      results.map((r) => r.section + "  " + r.text).join("\n") || "No matches",
   };
 }
