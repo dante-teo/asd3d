@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Afterglow",
+  "defaults": {
+    "width": 1280,
+    "height": 720,
+    "samples": 12,
+    "engine": "annabelle",
+    "fps": 24
+  }
+}

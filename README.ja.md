@@ -76,6 +76,30 @@ open Film.renders/turn.mp4
 
 </details>
 
+## Afterglow · スマートベイク
+
+[![上段は Annabelle、下段は Cycles。左はベイクなし、右はベイク再利用](docs/images/afterglow-grid.webp)](docs/images/afterglow-grid.mp4)
+
+[4画面の比較動画 (MP4)](docs/images/afterglow-grid.mp4) · 表示時間はベイクの51.6秒を除く
+
+Cycles で44枚の花びらの照明を一度だけベイクします。Annabelle は Metal で羽ばたきや花粉、水面の動きを描き、金の縁取りや露の反射をフレームごとに計算します。
+
+**全192フレームの書き出し** · M1 Max · Metal · 1280 × 720 · 1ピクセルあたり12サンプル
+
+| エンジン | ベイクなし | ベイク再利用 | 初回ベイク込み |
+| --- | ---: | ---: | ---: |
+| Annabelle | 136.6 s | 70.0 s | 121.6 s |
+| Cycles | 518.3 s | 465.1 s | 516.7 s |
+
+再利用で所要時間が Annabelle では48.7%、Cycles では10.3%短縮しました。初回ベイクに51.6秒かかり、花びらの影が濃くなります。両エンジンとも画像の差が作例の許容値 0.05 を超えました。各条件で1回計測しました。
+
+[Afterglow.asd3d](examples/Afterglow.asd3d) · [作品単体 · 1280 × 720 · 24 fps](docs/images/afterglow.mp4) · [速度と画質の比較](docs/afterglow.md)
+
+```sh
+asd3d bake examples/Afterglow.asd3d --scene pond --smart --device metal --size 2048 --samples 32
+asd3d render examples/Afterglow.asd3d --shot flight --engine annabelle --device metal --baked
+```
+
 ## ショットリスト
 
 **ひとつのプロジェクトに、2 つのセットと 6 つのショット。** [Eclipse](examples/Eclipse.asd3d) では、抽象的なオープニング映像と黒と金のレンジファインダーカメラの商品撮影を組み合わせました。上の画像で黒い球体を包む [12 本の金属リボン](examples/Eclipse.asd3d/assets/ribbons/build.ts)が、下の画像ではカメラの背景になります。

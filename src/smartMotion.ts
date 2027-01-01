@@ -1,5 +1,5 @@
 import { needsCameraDirection } from "./cameras.ts";
-import { frameTime, poseFields, type compiler } from "./geometry.ts";
+import { frameTime, type compiler } from "./geometry.ts";
 import type { Nodes, Camera, Transform } from "../runtime/asd3d.ts";
 import type { Command, Program, Session, MotionFrame } from "./native.ts";
 import {
@@ -53,15 +53,17 @@ export function motionLayout(nodes: Nodes, samples: number) {
       }
       if ("camera" in n) {
         local.set(name, n);
-        if (needsCameraDirection(n) || n.aperture) return false;
-        const { camera, target, ...rest } = n;
-        structure.push([name, rest, Object.keys(n)]);
-        poses.set(name, JSON.stringify([parent, camera, target]));
+        if (needsCameraDirection(n)) return false;
+        const { camera, target, aperture, focus, ...rest } = n;
+        // Enabling DOF adds a command. Once enabled its values can be rebound.
+        structure.push([name, rest, Object.keys(n), !!aperture]);
+        poses.set(name, JSON.stringify([parent, camera, target, aperture, focus]));
         continue;
       }
       if (!(
         "group" in n ||
         "mesh" in n ||
+        "points" in n ||
         "box" in n ||
         "sphere" in n ||
         "plane" in n ||
@@ -178,14 +180,13 @@ function bind(
   frame: number,
 ): Compiled {
   const commands = base.commands.slice();
-  for (const [i, name] of base.slots) {
+  for (const [i, slot] of base.slots) {
     const cmd = commands[i]!;
     commands[i] = {
       ...cmd,
-      args:
-        name === null
-          ? { ...(cmd.args as object), ...frameTime(frame) }
-          : poseFields(layout.local.get(name)!),
+      args: slot
+        ? slot.fields(layout.local.get(slot.name)!)
+        : { ...(cmd.args as object), ...frameTime(frame) },
     };
   }
   return { ...base, commands, programs: layout.programs.slice() };
@@ -264,8 +265,8 @@ export function smartSequence(purpose: Purpose, inputs?: Inputs) {
         if (Object.keys(purpose.lighting.atlas.sources).some(moved))
           return "validate";
         const patch: Command[] = [];
-        for (const [i, name] of current.frame.slots) {
-          if (name === null || moved(name)) patch.push(compiled.commands[i]!);
+        for (const [i, slot] of current.frame.slots) {
+          if (!slot || moved(slot.name)) patch.push(compiled.commands[i]!);
         }
         current.baseline = { ...old, poses };
         return [...patch, { update: true }];

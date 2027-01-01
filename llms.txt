@@ -19,6 +19,7 @@ Use `asd3d skills render delivery` for performance reports, progress events and 
 
 ## Examples
 
+- [Afterglow](https://github.com/dante-teo/asd3d/blob/main/docs/afterglow.md) compares full movie exports with live and smart-baked lighting in Annabelle and Cycles.
 - [Eclipse](https://github.com/dante-teo/asd3d/tree/main/examples/Eclipse.asd3d): Two scenes and six shots share a procedural sculpture.
 - [Camera animation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Eclipse.asd3d/shots/orbit/move.ts): One camera patch for a two-second orbit.
 - [Shot checks](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Beacon.asd3d/shots/patrol/shot.json): Check framing, clearance and motion across frames.

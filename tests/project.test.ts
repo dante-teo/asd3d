@@ -550,6 +550,7 @@ test("generated and sample projects expose the same typed API and type-check ind
     "examples/Fluids.asd3d",
     "examples/Gallery.asd3d",
     "examples/Beacon.asd3d",
+    "examples/Afterglow.asd3d",
   ]) {
     expect(await Bun.file(join(project, "asd3d.ts")).text()).toBe(api);
     expect(await Bun.file(join(project, "AGENTS.md")).text()).toBe(

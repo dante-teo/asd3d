@@ -63,6 +63,23 @@ export function frameTime(frame: number) {
   return { frame_current: Math.floor(frame), frame_subframe: frame % 1 };
 }
 
+const sensorHeightMm = 24;
+const halfFovTangent = (n: Camera) => Math.tan(((n.fov ?? 40) * rad) / 2);
+
+function dofFields(n: Camera | Transform): Fields {
+  if (!("camera" in n) || !n.aperture)
+    throw Error("Depth of field requires a camera with a positive aperture");
+  return {
+    use_dof: true,
+    focus_distance:
+      typeof n.focus === "number"
+        ? n.focus
+        : vector(n.camera).distanceTo(vector(cameraTarget(n))),
+    // Half the sensor height in meters, divided by two for aperture radius.
+    aperture_fstop: sensorHeightMm / 4000 / (halfFovTangent(n) * n.aperture),
+  };
+}
+
 export function poseFields(n: Transform | Camera): Fields {
   if ("camera" in n)
     return {
@@ -160,7 +177,7 @@ export function compiler() {
     } = {},
   ) => {
     const slots = options.trackMotion
-      ? new Map<number, string | null>()
+      ? new Map<number, { name: string; fields: typeof poseFields } | null>()
       : undefined;
     const commands: Command[] = [
       {
@@ -172,7 +189,7 @@ export function compiler() {
         },
       },
     ];
-    // A null owner marks the scene clock. Pose entries carry the authoring ID.
+    // The clock always advances. Other slots follow their owning node.
     slots?.set(commands.length, null);
     commands.push(
       {
@@ -229,9 +246,14 @@ export function compiler() {
     }
     const meshFile = join(folder, "scene.bin");
     const set = (set: string, args: Fields) => commands.push({ set, args });
-    function setPose(name: string, ob: string, node: Camera | Transform) {
-      slots?.set(commands.length, name);
-      set(ob, poseFields(node));
+    function setMotion(
+      name: string,
+      path: string,
+      node: Camera | Transform,
+      fields: typeof poseFields,
+    ) {
+      slots?.set(commands.length, { name, fields });
+      set(path, fields(node));
     }
     function call(call: string, args: Fields, as = alias()) {
       commands.push({ call, args, as });
@@ -630,7 +652,7 @@ export function compiler() {
           ob = object(name, data);
           if (needsCameraDirection(n)) directed.set(name, n);
           const projection = commands.length;
-          setPose(name, ob, n);
+          setMotion(name, ob, n, poseFields);
           set(
             data,
             n.ortho
@@ -641,20 +663,11 @@ export function compiler() {
               : {
                   type: "PERSP",
                   sensor_fit: "VERTICAL",
-                  sensor_height: 24,
-                  lens: 12 / Math.tan(((n.fov ?? 40) * rad) / 2),
+                  sensor_height: sensorHeightMm,
+                  lens: sensorHeightMm / 2 / halfFovTangent(n),
                 },
           );
-          if (n.aperture)
-            set(data + ".dof", {
-              use_dof: true,
-              focus_distance:
-                typeof n.focus === "number"
-                  ? n.focus
-                  : vector(n.camera).distanceTo(vector(cameraTarget(n))),
-              aperture_fstop:
-                0.006 / (Math.tan(((n.fov ?? 40) * rad) / 2) * n.aperture),
-            });
+          if (n.aperture) setMotion(name, data + ".dof", n, dofFields);
           if (options.persistent) {
             set(data, { shift_x: 0, shift_y: 0 });
             if (directed.has(name))
@@ -916,7 +929,7 @@ export function compiler() {
                 : mesh(name, geometry(n, ctx), material(n.material));
             defer(() => dynamics(ob, n));
           }
-          setPose(name, ob, n);
+          setMotion(name, ob, n, poseFields);
         }
         if (parent) set(ob, { parent: ref(parent) });
       }

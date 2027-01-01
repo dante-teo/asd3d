@@ -76,6 +76,30 @@ open Film.renders/turn.mp4
 
 </details>
 
+## Afterglow · Smart baking
+
+[![Annabelle above Cycles, live lighting left and baked lighting right](docs/images/afterglow-grid.webp)](docs/images/afterglow-grid.mp4)
+
+[Watch the four-way comparison (MP4)](docs/images/afterglow-grid.mp4) · Render times exclude the 51.6 s bake
+
+Cycles bakes the light on 44 petals once. Annabelle renders the moving wings, pollen and water on Metal, keeping reflections live on the gold and dewdrops.
+
+**Full 192-frame export** · M1 Max · Metal · 1280 × 720 · 12 samples per pixel
+
+| Engine | Live | Reusing bake | Including fresh bake |
+| --- | ---: | ---: | ---: |
+| Annabelle | 136.6 s | 70.0 s | 121.6 s |
+| Cycles | 518.3 s | 465.1 s | 516.7 s |
+
+Reusing the lightmap cut export time by **48.7% in Annabelle** and **10.3% in Cycles**. The 51.6 s bake almost erased the Cycles saving on the first export. Baked petals have deeper shadows. Both engines exceeded the example’s 0.05 image difference threshold. One run per configuration.
+
+[Afterglow.asd3d](examples/Afterglow.asd3d) · [Solo film · 1280 × 720 · 24 fps](docs/images/afterglow.mp4) · [Measure speed and image quality](docs/afterglow.md)
+
+```sh
+asd3d bake examples/Afterglow.asd3d --scene pond --smart --device metal --size 2048 --samples 32
+asd3d render examples/Afterglow.asd3d --shot flight --engine annabelle --device metal --baked
+```
+
 ## Shot list
 
 **One project, two sets, six shots.** [Eclipse](examples/Eclipse.asd3d) pairs an abstract title sequence with a product shoot for a black-and-gold rangefinder. The same [twelve metallic ribbons](examples/Eclipse.asd3d/assets/ribbons/build.ts) spiral around the dark sphere above and form the backdrop behind the camera below.
