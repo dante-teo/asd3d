@@ -20,7 +20,7 @@ Only frame 1 and the transition from frame 1 to 2 failed in each sequence. The p
 
 ## Native overlay
 
-Use the [Cycles overlay](native/cycles.ts) with the existing headless Blender build. The source checkout, pin, device selection, scene format and worker protocol stay unchanged. The build applies each edit once and fails if the source anchor is missing or ambiguous. On upgrade, review the GPU kernels alongside the queue that dispatches them. Check the installed kernel headers under the Cycles resource directory too.
+Release builds use the original Cycles path for rendering and baking. Only `ASD3D_CYCLES_VALIDATION=candidate` enables the [Cycles overlay](native/cycles.ts) with the existing headless Blender build. The source checkout, pin, device selection, scene format and worker protocol stay unchanged. The build applies each edit once and fails if the source anchor is missing or ambiguous. On upgrade, review the GPU kernels alongside the queue that dispatches them. Check the installed kernel headers under the Cycles resource directory too.
 
 ### What the renderer can skip
 
@@ -69,7 +69,7 @@ Only sequences allocate history for the adjacent-frame comparison. The gate chec
 
 ## Baking and off-camera light
 
-Set `original` to the saved distribution containing the original CLI and its sibling `native/` directory. Build the new distribution with the same pin using `bun run build` and `bun run engine build`, then run the [bake comparison](cycles-bakes.ts) with a fresh destination.
+Set `original` to the saved distribution containing the original CLI and its sibling `native/` directory. Build the new distribution with the same pin using `bun run build` and `ASD3D_CYCLES_VALIDATION=candidate bun run engine build`, then run the [bake comparison](cycles-bakes.ts) with a fresh destination.
 
 ```sh
 bun engine/cycles-bakes.ts "$original/asd3d" dist/asd3d "$out/bakes"

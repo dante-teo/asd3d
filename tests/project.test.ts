@@ -878,7 +878,7 @@ test("Cycles validation builds share capture and isolate the performance overlay
   expect(original.optimize).toBeFalse();
   expect(original.capture).toContain("cycles-capture.inc");
   expect(cyclesBuild("candidate")).toEqual({ ...original, optimize: true });
-  expect(cyclesBuild()).toEqual({ optimize: true, capture: "" });
+  expect(cyclesBuild()).toEqual({ optimize: false, capture: "" });
   expect(() => cyclesBuild("unknown")).toThrow("ASD3D_CYCLES_VALIDATION");
 });
 

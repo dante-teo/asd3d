@@ -2,7 +2,7 @@
 
 TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), Cycles and [Annabelle](annabelle.md), ASD3D’s successor to EEVEE, and its native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
 
-**Cycles on Metal** — The latest M1 Max check failed numerical equivalence on the first frame of both test shots. The combined lightmap passed only on retry. See the [validation results](cycles-performance.md#current-validation-status) and [reproduction steps](cycles-performance.md#reproduction) before assessing the overlay.
+**Experimental Cycles overlay** — Only candidate validation builds enable this overlay. The latest M1 Max check failed numerical equivalence on the first frame of both test shots. The combined lightmap passed only on retry. See the [validation results](cycles-performance.md#current-validation-status) and [reproduction steps](cycles-performance.md#reproduction) before assessing the overlay.
 
 ## Build on Apple silicon
 

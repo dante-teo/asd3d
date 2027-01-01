@@ -9,7 +9,7 @@ export function cyclesBuild(mode?: string) {
   if (mode && mode !== "reference" && mode !== "candidate")
     throw Error("Expected ASD3D_CYCLES_VALIDATION=reference|candidate");
   return {
-    optimize: mode !== "reference",
+    optimize: mode === "candidate",
     capture: mode
       ? '\n#include "' + join(import.meta.dir, "cycles-capture.inc") + '"'
       : "",
