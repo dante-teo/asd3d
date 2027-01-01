@@ -1,8 +1,13 @@
-asd3d 0.1.2 removes interactive editors, viewport overlays and other GUI resources from the native build. The TypeScript API and `.asd3d` project format are unchanged.
+asd3d 0.2.0 adds smart lighting bakes, shared project libraries and interactive previews. Run `asd3d skills` for the workflow index or `asd3d skills baking delivery` for the new lighting and preview controls.
 
-The smaller runtime retains persistent scene rendering, Cycles, EEVEE and native physics. Requests for unavailable modes such as Sculpt and Weight Paint now return an error.
+## What changed
 
-If your project calls Blender operators directly, check `asd3d native operators --json` before upgrading production projects. Interactive transforms and editor macros are unavailable. See the [operator guide](https://github.com/dante-teo/asd3d/blob/v0.1.2/docs/project.md#choosing-an-operator).
+- Scan every shot for moving objects and animated materials with `bake --scene ID --dry-run --json`. Inspect missing coverage, stale maps and possible double lighting before using `--smart` to rebuild affected regions.
+- Pin shared scenes, scripts and assets with `library`, override individual resources locally and use `pack` to produce a portable project.
+- Start `preview --interactive --json` to share a local session between a browser and an agent. Scrub video, inspect objects and see edits at the current frame.
+- Reuse valid frames with `render --resume`. JSON reports now include stage timings, reasons for full rebuilds and source locations for project errors.
+
+The CLI now includes the agent workflow guide. Replace references to the former standalone skill with `asd3d skills`.
 
 ## Upgrade with Homebrew
 
@@ -32,6 +37,6 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.
 
-[Project guide](https://github.com/dante-teo/asd3d/blob/main/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/main/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/main/engine/README.md)
+[Project guide](https://github.com/dante-teo/asd3d/blob/v0.2.0/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.2.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.2.0/engine/README.md)
 
 The Blender source archive contains the pinned upstream Git tree with Git LFS pointers. Use the source build instructions to fetch the pinned libraries and apply the asd3d overlay.
