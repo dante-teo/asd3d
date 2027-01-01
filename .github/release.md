@@ -1,8 +1,16 @@
-asd3d 0.1.1 reuses the Blender scene across compatible animation frames. Render the whole shot in one command to use it automatically. Existing TypeScript projects need no changes.
+asd3d 0.1.2 removes interactive editors, viewport overlays and other GUI resources from the native build. The TypeScript API and `.asd3d` project format are unchanged.
 
-- Keep cameras, materials, rigs and geometry in memory across frames. Native callbacks that need a clean scene still work.
-- Preserve native overrides, camera projection and skin weights as scenes change.
-- Remove obsolete volume grids during long renders to limit temporary disk usage.
+The smaller runtime retains persistent scene rendering, Cycles, EEVEE and native physics. Requests for unavailable modes such as Sculpt and Weight Paint now return an error.
+
+If your project calls Blender operators directly, check `asd3d native operators --json` before upgrading production projects. Interactive transforms and editor macros are unavailable. See the [operator guide](https://github.com/dante-teo/asd3d/blob/v0.1.2/docs/project.md#choosing-an-operator).
+
+## Upgrade with Homebrew
+
+```sh
+brew update
+brew upgrade dante-teo/tap/asd3d
+asd3d doctor
+```
 
 ## Install with Homebrew
 
