@@ -114,6 +114,8 @@ export function sampleCommand(
 }
 
 export function compiler() {
+  const ids = new Map<string, number>();
+  const textures = new WeakMap<object, string>();
   const model = modelLibrary();
   const fluid = fluidLibrary();
   const compile = async (
@@ -127,6 +129,8 @@ export function compiler() {
       cache?: CachedFrame;
       cameraOptional?: boolean;
       hairDensity?: number;
+      persistent?: boolean;
+      textureFolder?: string;
     } = {},
   ) => {
     const commands: Command[] = [
@@ -175,8 +179,24 @@ export function compiler() {
     const cameras = new Map<string, { name: string; active?: boolean }>();
     const chunks: BlobPart[] = [];
     let offset = 0,
-      serial = 0;
-    const alias = () => "native" + ++serial;
+      owner = "";
+    const owners = new Map<Command, string>();
+    const directedFields = new Set<Command>();
+    const counters = new Map<string, number>();
+    const alias = () => {
+      const key = options.persistent ? owner : "";
+      if (!ids.has(key)) ids.set(key, ids.size);
+      const serial = (counters.get(key) ?? 0) + 1;
+      counters.set(key, serial);
+      return "native" + ids.get(key) + "_" + serial;
+    };
+    function mark(start: number) {
+      if (!options.persistent || !owner) return;
+      for (let i = start; i < commands.length; i++) {
+        const c = commands[i]!;
+        if (!owners.has(c)) owners.set(c, owner);
+      }
+    }
     const meshFile = join(folder, "scene.bin");
     const set = (set: string, args: Fields) => commands.push({ set, args });
     function call(call: string, args: Fields, as = alias()) {
@@ -194,8 +214,9 @@ export function compiler() {
     const { material, attach, image } = materialLibrary(
       commands,
       alias,
-      folder,
+      options.textureFolder ?? folder,
       ctx,
+      options.persistent ? { owner: () => owner, textures } : undefined,
     );
     function points(
       name: string,
@@ -405,6 +426,16 @@ export function compiler() {
       return ob;
     }
     const later: Array<() => void> = [];
+    function defer(apply: () => void) {
+      const name = owner;
+      later.push(() => {
+        owner = name;
+        const start = commands.length;
+        apply();
+        mark(start);
+        owner = "";
+      });
+    }
     function modifiers(ob: string, mods: Record<string, Modifier> = {}) {
       for (const [name, { type, ...values }] of Object.entries(mods)) {
         const mod = call(ob + ".modifiers.new", { name, type });
@@ -494,6 +525,14 @@ export function compiler() {
     async function visit(list: Nodes, prefix = "", parent?: string) {
       for (const [key, n] of Object.entries(list)) {
         const name = prefix + key;
+        const outer = owner,
+          start = commands.length;
+        owner = name;
+        await visitNode(name, n, parent);
+        mark(start);
+        owner = outer;
+      }
+      async function visitNode(name: string, n: Node, parent?: string) {
         let ob: string;
         if (
           (bounce?.has(name) || options.cache?.meshes.has(name)) &&
@@ -508,10 +547,10 @@ export function compiler() {
             ),
           )
         )
-          continue;
+          return;
         if ("native" in n) {
           programs.push(n.native);
-          continue;
+          return;
         }
         if ("world" in n) {
           if (sky) throw Error("Only one world is allowed");
@@ -537,7 +576,7 @@ export function compiler() {
             });
           }
           if (n.nodes) wire(commands, id + ".node_tree", n.nodes, alias);
-          continue;
+          return;
         }
         if ("camera" in n) {
           const data = call("data.cameras.new", { name });
@@ -553,6 +592,7 @@ export function compiler() {
             n.landmarks
           )
             directed.set(name, n);
+          const projection = commands.length;
           set(ob, {
             location: n.camera,
             rotation_euler: aim(n.camera, target),
@@ -565,6 +605,7 @@ export function compiler() {
                   ortho_scale: n.ortho * Math.max(1, ctx.width / ctx.height),
                 }
               : {
+                  type: "PERSP",
                   sensor_fit: "VERTICAL",
                   sensor_height: 24,
                   lens: 12 / Math.tan(((n.fov ?? 40) * rad) / 2),
@@ -580,6 +621,11 @@ export function compiler() {
               aperture_fstop:
                 0.006 / (Math.tan(((n.fov ?? 40) * rad) / 2) * n.aperture),
             });
+          if (options.persistent) {
+            set(data, { shift_x: 0, shift_y: 0 });
+            if (directed.has(name))
+              for (const c of commands.slice(projection)) directedFields.add(c);
+          }
           cameras.set(name, { name: ob, active: n.active });
         } else if ("light" in n) {
           const [w, h] = pair(n.size ?? (n.type === "area" ? 1 : 0));
@@ -629,7 +675,7 @@ export function compiler() {
               set(data, { font: ref(font) });
             }
             attach(ob, material(n.material));
-            later.push(() => dynamics(ob, n));
+            defer(() => dynamics(ob, n));
           } else if ("image" in n) {
             const {
               plane,
@@ -639,7 +685,7 @@ export function compiler() {
             ob = alias();
             commands.push({ primitive: { plane, grid }, name, as: ob });
             attach(ob, material(art));
-            later.push(() => {
+            defer(() => {
               if (n.decal)
                 modifiers(ob, {
                   Decal: {
@@ -722,7 +768,7 @@ export function compiler() {
           } else if ("volume" in n) {
             ob = volume(name, n.volume, n);
           } else if ("fluid" in n) {
-            if (ctx.task !== "render") continue;
+            if (ctx.task !== "render") return;
             const state = options.cache
               ? options.cache.fluid(name)
               : fluid(name, n, ctx.seconds);
@@ -783,7 +829,7 @@ export function compiler() {
                 if (replay(sub, mat)) return;
                 const part = mesh(sub, obj.geometry, mat, obj, matrix, flipV);
                 set(part, { parent: ref(ob) });
-                later.push(() => dynamics(part, n));
+                defer(() => dynamics(part, n));
               };
               if (obj instanceof InstancedMesh) {
                 const instance = new Matrix4();
@@ -827,14 +873,14 @@ export function compiler() {
               modifiers(ob, {
                 Bevel: { type: "BEVEL", width: n.bevel, segments: 6 },
               });
-            later.push(() => dynamics(ob, n));
+            defer(() => dynamics(ob, n));
           } else {
             if ("mesh" in n && (n.skin || n.shapes)) characters.set(name, n);
             ob =
               "mesh" in n
                 ? polygons(name, n)
                 : mesh(name, geometry(n, ctx), material(n.material));
-            later.push(() => dynamics(ob, n));
+            defer(() => dynamics(ob, n));
           }
           set(ob, {
             location: n.at ?? [0, 0, 0],
@@ -848,8 +894,9 @@ export function compiler() {
     await visit(nodes);
     if (!sky) await visit({ sky: { world: [0.3, 0.3, 0.3] } });
     for (const apply of later) apply();
-    if (rigs.size || characters.size)
-      programs.unshift(rigProgram(rigs, characters));
+    const rig =
+      rigs.size || characters.size ? rigProgram(rigs, characters) : undefined;
+    if (!options.persistent && rig) programs.unshift(rig);
     // A baked floor still collides with live rigid bodies and cloth.
     if (!options.cache)
       for (const { name, collider } of options.lighting?.atlas.objects ?? []) {
@@ -862,8 +909,11 @@ export function compiler() {
         if (ctx.frame % 1)
           b.call("scene.frame_set", { frame, subframe: ctx.frame % 1 });
       });
-    if (directed.size && ctx.task === "render")
-      programs.push(directCameras(directed));
+    const direction =
+      directed.size && ctx.task === "render"
+        ? directCameras(directed)
+        : undefined;
+    if (!options.persistent && direction) programs.push(direction);
     const active = [...cameras.values()].filter((x) => x.active);
     const camera = pinned
       ? cameras.get(pinned)
@@ -876,6 +926,8 @@ export function compiler() {
       ctx.task === "render" &&
       !options.cameraOptional &&
       !camera &&
+      !rig &&
+      !direction &&
       !programs.length
     )
       throw Error(
@@ -885,7 +937,17 @@ export function compiler() {
       );
     if (camera) set("scene", { camera: ref(camera.name) });
     commands.push({ update: true });
-    return { commands, programs, bytes: new Blob(chunks), parts, strands };
+    const bytes = new Blob(chunks);
+    return {
+      commands,
+      programs,
+      bytes,
+      sequence: options.persistent
+        ? { rig, direction, owners, directedFields, file: meshFile, bytes }
+        : undefined,
+      parts,
+      strands,
+    };
   };
   return Object.assign(compile, { dispose: fluid.dispose });
 }

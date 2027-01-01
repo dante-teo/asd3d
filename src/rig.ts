@@ -48,7 +48,8 @@ function buildRig(
         parent: ref(namedItem(edit, bone.parent)),
       });
   b.op("object.mode_set", { mode: "POSE" });
-  for (const [key, p] of Object.entries(pose)) {
+  for (const key of names) {
+    const p = pose[key] ?? {};
     const scale = p.scale ?? 1;
     b.set(namedItem(rig + ".pose.bones", key), {
       rotation_mode: "XYZ",
@@ -149,8 +150,9 @@ export function rigProgram(
             { name: key, from_mix: false },
             "__key",
           );
-          b.assign("__key.data", "co", coords.flat());
-          b.set("__key", { value: n.morph?.[key] ?? 0 });
+          const block = namedItem(ob + ".data.shape_keys.key_blocks", key);
+          b.assign(block + ".data", "co", coords.flat());
+          b.set(block, { value: n.morph?.[key] ?? 0 });
         }
       }
       if (!n.skin) continue;

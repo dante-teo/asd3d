@@ -463,3 +463,54 @@ integration(
   },
   120000,
 );
+
+integration(
+  "persistent renders match isolated frames after rig, morph, material and mesh edits",
+  () => {
+    fixture(
+      `
+    import {scene,grid} from "../../asd3d.ts"
+    const patch=grid((u,v)=>[u-.5,0,v],1,1)
+    export default scene(({frame:f})=>({
+      main:{camera:[0,-7,1],target:"body",...(f===3?{ortho:5}:{fov:40+f})},
+      sun:{light:[1,-2,4],power:300+20*f},
+      rig:{bones:{joint:{head:[0,0,0],tail:[0,0,1]}},pose:{joint:{at:[(f-4)*.3,0,0]}}},
+      body:{mesh:patch.mesh,faces:f===5?[[0,1,3],[0,3,2]]:[[0,1,3,2]],skin:{rig:"rig",weights:{joint:[1,1,1,1]}},material:{color:[.1,f*.1,.1]}},
+      morph:{...patch,at:[1,0,0],shapes:{lift:patch.mesh.map(([x,y,z])=>[x,y,z+1])},morph:{lift:(f-3)*.4}},
+      cloth:{at:[f,0,0],mesh:[[-2,0,0],[-1,0,0],[-1,0,f*.3],[-2,0,1]],faces:f===5?[[0,1,2,3]]:[[0,1,2]]},
+      override:{native:b=>b.set('data.objects["cloth"]',{location:[0,0,0]})},
+      ...(f===4?{extra:{sphere:.2,at:[0,0,2]}}:{})
+    }))
+  `,
+      (root) => {
+        const args = ["render", root, "--shot", "turn", "--device", "cpu"];
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "src/cli.ts",
+            ...args,
+            "--sequence",
+            "--verbose",
+            "--json",
+          ],
+          { env: { ...process.env, ASD3D_TRACE: "1" } },
+        );
+        const trace = result.stderr.toString();
+        if (!result.success) throw Error(trace);
+        expect(trace).not.toContain("ASD3D fallback");
+        expect(trace.match(/ASD3D_ENGINE 1 /g)).toHaveLength(2);
+        const [{ path }] = JSON.parse(result.stdout.toString());
+        for (const f of [5, 4]) {
+          const [still] = cli(...args, "--frame", String(f));
+          const pixels = (p: string) => PNG.sync.read(readFileSync(p)).data;
+          expect(
+            pixels(join(path, "000000" + f + ".png")).equals(
+              pixels(still.path),
+            ),
+          ).toBeTrue();
+        }
+      },
+    );
+  },
+  60000,
+);

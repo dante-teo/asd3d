@@ -235,7 +235,7 @@ export default scene(({ asset }) => ({
 }))
 ```
 
-Other native importers include `wm.obj_import`, `wm.ply_import`, `wm.stl_import` and `wm.alembic_import`. Query imported object names with `await b.get("data.objects")` before editing them. A native importer runs on every frame that invokes it. Use `{ model: "assetId" }` to reuse the loaded OBJ or glTF across frames.
+Other native importers include `wm.obj_import`, `wm.ply_import`, `wm.stl_import` and `wm.alembic_import`. Query imported object names with `await b.get("data.objects")` before editing them. A synchronous Alembic import with `as_background_job: false` and `set_frame_range: false` can be reused when the command stream is stable. Other import operators run on every frame that invokes them. Use `{ model: "assetId" }` to reuse the loaded OBJ or glTF across frames.
 
 ### Editing topology
 
@@ -264,7 +264,13 @@ b.nodes("tree", {
 b.set("scene", { compositing_node_group: ref("tree") })
 ```
 
-The engine builds a fresh native scene per frame. Use the shot timeline, rebuild native keyframes deterministically, or use `asd3d skills physics` for simulations. A registered operator can still require a specific selection, mode, or interactive window. Check its `poll` flag inside the actual scene. The bridge supports native data, methods and operators. Python extensions, Python callbacks and interactive UI code cannot run. Use `fluid` for the direct Mantaflow binding. The upstream Python-backed fluid modifier is excluded.
+### Native callbacks across frames
+
+Write each callback as a complete description of the current frame. For example, if a callback pins an animated object's position with `b.set('data.objects["hero"]', { location: [0, 0, 0] })`, issue that assignment on every frame it should apply. The callback runs after the typed scene and rig setup. Camera direction runs afterward and can adjust aim, focus and framing.
+
+The worker compares supported write-only commands. A native read such as `await b.get(...)` requires a clean scene so the query sees all preceding writes. Edits, keyframes, live simulation, unsupported operators and incompatible construction can also require a rebuild. The callback still runs once per evaluated frame. For repeated simulation playback, [bake the shot](#bake-simulation-frames) and render with `--sim-cache`.
+
+A registered operator can still require a specific selection, mode, or interactive window. Check its `poll` flag inside the actual scene. The bridge supports native data, methods and operators. Python extensions, Python callbacks and interactive UI code cannot run. Use `fluid` for the direct Mantaflow binding. The upstream Python-backed fluid modifier is excluded.
 
 ## Baking and reuse
 
@@ -451,6 +457,20 @@ export default shot(({ t }) => ({
 The shot shallowly merges fields into matching nodes. Use a dotted key to direct one child, for example `shot({ "product.lens": { scale: [1,.4,1] } })`. Other instances of the same fragment stay unchanged. Omitted fields survive. A supplied material or group replaces that whole field. Add a complete node under a new key or remove an existing node with `null`. A misspelled target with only a transform fails. Use `shot({ main: { fov: 22 } })` for a static close-up.
 
 With multiple cameras, set `active: frame < 25` on one and `active: frame >= 25` on the other. The shot manifest's `camera` pins a name across cuts. Use a dotted path for grouped cameras. Derive motion directly from time so a preview or resumed frame matches the movie.
+
+### Animation and frame reuse
+
+Render a video shot in one invocation. ASD3D evaluates the complete TypeScript scene and shot at each requested time, then updates the existing Blender scene when the frame is compatible. This works automatically for movies and numbered PNG sequences.
+
+Keep the same object keys across frames, including parent groups. Animate camera and light settings, material inputs, poses, morphs and mesh coordinates under those keys. Derive each value from the requested time and fixed inputs. A separate `--frame` render starts a new scene. On `--resume`, the first missing or invalid frame builds the scene, even if earlier PNGs are available.
+
+To inspect reuse on the starter shot, run
+
+```sh
+ASD3D_TRACE=1 asd3d render Film.asd3d --shot turn --sequence --device cpu --verbose 2>trace.log
+```
+
+The first two numbers after `ASD3D_FRAME` count submitted commands and total commands. For example, `ASD3D_FRAME 2 66` means the worker sent two of 66 commands. The renderer still produces a complete image. Search for `ASD3D fallback` to identify frames that needed a clean scene. See [native callbacks across frames](#native-callbacks-across-frames).
 
 ### Make another angle
 

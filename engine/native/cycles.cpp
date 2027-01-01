@@ -27,6 +27,14 @@ bool asd_has_metal()
 }
 void asd_cycles_exit();
 static std::unique_ptr<ccl::BlenderSession> session;
+static bool persistent = false;
+void asd_cycles_persistent(bool enable);
+void asd_cycles_persistent(bool enable)
+{
+  persistent = enable;
+  if (!enable)
+    session.reset();
+}
 static std::string active_device;
 std::string asd_cycles_device();
 std::string asd_cycles_device()
@@ -99,7 +107,8 @@ void asd_cycles_init(const char *path, bool metal)
   type.render_frame_finish = [](RenderEngine *) {
     if (session)
       session->render_frame_finish();
-    session.reset();
+    if (!persistent)
+      session.reset();
   };
   type.update_render_passes = register_passes;
   RE_engines_register(&type);

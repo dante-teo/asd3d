@@ -1383,6 +1383,8 @@ integration(
         join(root, "scenes/studio/setup.ts"),
         `
 import {scene} from "../../asd3d.ts"
+import {existsSync} from "node:fs"
+const grids=[]
 export default scene(({frame})=>({
   shade:{volume:{size:[2,1,2],resolution:[16,8,16],density:new Float32Array(16*8*16).fill(frame===1?0:1)},density:20,color:"#111"},
   sky:{world:"#fff"},
@@ -1390,6 +1392,10 @@ export default scene(({frame})=>({
   state:{native:async b=>{
     if((await b.get("data.objects")).length!==2)throw Error("stale objects")
     if((await b.get("data.volumes")).length!==1)throw Error("stale volumes")
+    const grid=await b.get('data.objects["shade"].data.filepath')
+    if(!existsSync(grid))throw Error("missing current grid")
+    grids.push(grid)
+    if(grids.length>2 && existsSync(grids.at(-3)))throw Error("obsolete volume grid retained")
     b.op("mesh.primitive_cube_add",{size:1,location:[12,0,0]})
   }}
 }))

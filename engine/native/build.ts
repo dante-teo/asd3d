@@ -61,9 +61,11 @@ if (action === "stage") {
   stage();
   process.exit(0);
 }
-if (action !== "sync" && action !== "build")
-  throw Error("Use bun run engine check|upgrade|sync|build|stage");
-if (action === "sync") {
+if (!["checkout", "sync", "build", "blender", "flow"].includes(action ?? ""))
+  throw Error(
+    "Use bun run engine check|upgrade|checkout|sync|build|blender|flow|stage",
+  );
+if (action === "sync" || action === "checkout") {
   if (!existsSync(pristine))
     run([
       "git",
@@ -78,6 +80,7 @@ if (action === "sync") {
     ]);
   if (git("rev-parse", "HEAD") !== pin.commit)
     throw Error("Unexpected upstream revision");
+  if (action === "checkout") process.exit(0);
   git("submodule", "update", "--init", "--checkout", "--depth", "1", lib);
   for (const cwd of [pristine, join(pristine, lib)])
     run(["git", "lfs", "install", "--local", "--skip-repo"], cwd);
@@ -105,7 +108,8 @@ if (
   )
 )
   throw Error("Modified upstream checkout. Build from a clean source tree.");
-buildFlow();
+if (action !== "blender") buildFlow();
+if (action === "flow") process.exit(0);
 if (!existsSync(src)) {
   cpSync(pristine, src, {
     recursive: true,
@@ -139,6 +143,102 @@ patch("intern/cycles/blender/CMakeLists.txt", (s) =>
     .replace(/set\(ADDON_FILES[\s\S]*?\n\)/, "")
     .replace(/^delayed_install.*ADDON_FILES.*$/m, ""),
 );
+patch("source/blender/render/intern/engine.cc", (s) => {
+  const init = "engine_depsgraph_init(engine, view_layer);";
+  const render = "engine->type->render(engine, engine->depsgraph);";
+  if (!s.includes(init) || !s.includes(render))
+    throw Error("Render engine changed");
+  return (
+    "#include <chrono>\n" +
+    s
+      .replace(
+        init,
+        `
+  using Clock = std::chrono::steady_clock;
+  const auto start_graph = Clock::now();
+  const bool reuse = engine->depsgraph != nullptr;
+  ${init}
+  const auto end_graph = Clock::now();`,
+      )
+      .replace(
+        render,
+        `
+    const auto start_render = Clock::now();
+    ${render}
+    if (getenv("ASD3D_TRACE")) {
+      using Ms = std::chrono::duration<double, std::milli>;
+      printf("\\nASD3D_ENGINE %d %.3f %.3f\\n", int(reuse), Ms(end_graph-start_graph).count(),
+             Ms(Clock::now()-start_render).count());
+    }`,
+      )
+  );
+});
+// Keep the same graph and GPU display lifetime as RE_RenderAnim, while
+// retaining still-image paths, subframes and per-frame render settings.
+patch("source/blender/render/intern/pipeline.cc", (source) => {
+  const start = source.indexOf("void RE_RenderFrame(");
+  const end = source.indexOf("\n}", start);
+  const replace = (text: string, from: string, to: string) => {
+    if (!text.includes(from)) throw Error("Render pipeline changed: " + from);
+    return text.replace(from, to);
+  };
+  let frame = source.slice(start, end);
+  frame = replace(
+    frame,
+    "RE_FreeGPUTextureCaches();",
+    `if (re != asd_sequence || !re->pipeline_depsgraph)
+      RE_FreeGPUTextureCaches();`,
+  );
+  frame = replace(
+    frame,
+    "render_init_depsgraph(re);",
+    `const auto begin = std::chrono::steady_clock::now();
+    if (re == asd_sequence && re->pipeline_depsgraph) {
+      DEG_graph_build_for_render_pipeline(re->pipeline_depsgraph);
+      render_update_depsgraph(re);
+      re->pipeline_scene_eval = DEG_get_evaluated_scene(re->pipeline_depsgraph);
+    }
+    else
+      render_init_depsgraph(re);
+    const auto evaluated = std::chrono::steady_clock::now();`,
+  );
+  frame = replace(
+    frame,
+    "do_render_full_pipeline(re);",
+    `do_render_full_pipeline(re);
+    const auto rendered = std::chrono::steady_clock::now();`,
+  );
+  frame = replace(
+    frame,
+    "/* Keep after file save. */",
+    `if (getenv("ASD3D_TRACE")) {
+      using Ms = std::chrono::duration<double, std::milli>;
+      printf("\\nASD3D_PIPELINE %.3f %.3f %.3f\\n", Ms(evaluated-begin).count(),
+             Ms(rendered-evaluated).count(), Ms(std::chrono::steady_clock::now()-rendered).count());
+    }`,
+  );
+  frame = replace(
+    frame,
+    "render_pipeline_free(re);",
+    "if (re != asd_sequence) render_pipeline_free(re);",
+  );
+  return (
+    "#include <chrono>\n" +
+    source.slice(0, start) +
+    `
+static thread_local Render *asd_sequence = nullptr;
+void asd_set_sequence(Render *next);
+void asd_set_sequence(Render *next)
+{
+  if (asd_sequence && asd_sequence != next)
+    render_pipeline_free(asd_sequence);
+  asd_sequence = next;
+}
+` +
+    frame +
+    source.slice(end)
+  );
+});
 patch("source/creator/CMakeLists.txt", (s) =>
   s
     .replace(
@@ -229,6 +329,10 @@ run([
     "/System/Library/Frameworks/Metal.framework",
   "-DCMAKE_BUILD_TYPE=Release",
   "-DCMAKE_OSX_ARCHITECTURES=arm64",
+  // CI caches individual translation units across fresh Ninja trees.
+  ...(process.env.CMAKE_CXX_COMPILER_LAUNCHER === "ccache"
+    ? ["-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON"]
+    : []),
   "-DCMAKE_INSTALL_PREFIX=" + join(build, "native-install"),
 ]);
 run([
@@ -241,4 +345,4 @@ run([
   "10",
   "install",
 ]);
-stage();
+if (action === "build") stage();

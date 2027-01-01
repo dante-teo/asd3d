@@ -1,3 +1,10 @@
+import {
+  changes,
+  recordable,
+  snapshot,
+  type Snapshot as SceneState,
+  type SequenceFrame,
+} from "./incremental.ts";
 import { maxFrame } from "./schema.ts";
 import { namedItem } from "./rna.ts";
 import { bakeTexture } from "./texture.ts";
@@ -71,7 +78,7 @@ export function wire(
 // Mutations batch until a read or the end of the program. Each read sees earlier writes.
 export async function direct(
   programs: Program[],
-  send: (commands: Command[]) => Promise<unknown>,
+  send: (commands: Command[], read: boolean) => Promise<unknown>,
 ) {
   const pending: Command[] = [];
   let serial = 0;
@@ -79,7 +86,7 @@ export async function direct(
   function flush(last?: Command) {
     if (last) pending.push(last);
     const batch = pending.splice(0);
-    if (batch.length) queue = queue.then(() => send(batch));
+    if (batch.length) queue = queue.then(() => send(batch, !!last));
     return queue;
   }
   const api: Session = {
@@ -158,7 +165,96 @@ export async function direct(
 }
 
 type Settings = { resources: string; device: string };
-type FrameCommands = { commands: Command[]; finish: Command[] };
+type FrameCommands = {
+  commands: Command[];
+  sequence?: SequenceFrame;
+  finish?: Command[];
+  render?: Command;
+};
+
+// A runner owns exactly one Blender Main at a time. Keep planning independent
+// of the stdin transport so transitions can be checked without a renderer.
+export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
+  let started = false;
+  let previous: SceneState | undefined;
+
+  return async function runFrame(
+    { commands, sequence, finish = [], render }: FrameCommands,
+    programs: Program[],
+  ) {
+    const start = performance.now();
+    async function submit(batch: Command[]) {
+      if (!batch.length) return;
+      if (sequence?.bytes.size && batch.some((c) => c.file === sequence.file))
+        await Bun.write(sequence.file, sequence.bytes);
+      await send(batch);
+    }
+    async function fresh(batch: Command[]) {
+      const reset = started
+        ? [
+            { release: true },
+            { op: "wm.read_factory_settings", args: { use_empty: false } },
+          ]
+        : [];
+      started = true;
+      previous = undefined;
+      await submit([...reset, ...batch]);
+    }
+
+    // A native observation commits all pending construction on a clean scene.
+    // Continue the same invocation so a callback never runs twice.
+    let isolated = !sequence;
+    const recorded: Command[] = [];
+    if (isolated) await fresh(commands);
+    const collect =
+      (internal: boolean) => async (batch: Command[], read: boolean) => {
+        if (!isolated && !read && (internal || batch.every(recordable))) {
+          for (const c of batch) recorded.push(c);
+          return;
+        }
+        if (!isolated) {
+          await fresh([...commands, ...recorded]);
+          isolated = true;
+        }
+        return send(batch);
+      };
+    if (sequence?.rig) await direct([sequence.rig], collect(true));
+    const callbackStart = commands.length + recorded.length;
+    await direct(programs, collect(false));
+    const evaluated = performance.now();
+    let submitted = 0;
+    if (sequence && !isolated) {
+      const full = [...commands, ...recorded, ...finish];
+      const next = await snapshot(full, sequence);
+      const delta =
+        previous &&
+        changes(previous, next, programs.length ? callbackStart : Infinity);
+      if (delta) await submit(delta);
+      else {
+        if (started && process.env.ASD3D_TRACE)
+          console.error("ASD3D fallback: incompatible construction");
+        await fresh(full);
+      }
+      previous = next;
+      submitted = delta?.length ?? full.length;
+    }
+
+    if (sequence?.direction) await direct([sequence.direction], send);
+    if (isolated) {
+      if (process.env.ASD3D_TRACE)
+        console.error("ASD3D fallback: isolated frame");
+      await submit(render ? [...finish, render] : finish);
+      return;
+    }
+    if (render) await send([{ ...render, persistent: true }]);
+    return {
+      submitted,
+      total: commands.length + recorded.length + finish.length,
+      evaluated,
+      callbacks: evaluated - start,
+    };
+  };
+}
 export async function nativeSession(
   executable: string,
   folder: string,
@@ -232,32 +328,43 @@ export async function nativeSession(
     () => rejectPending?.(failure()),
     (error) => rejectPending?.(error),
   );
-  let started = false,
-    closed = false;
+  let closed = false;
+  const trace = !!process.env.ASD3D_TRACE;
+  let serialization = 0,
+    roundtrip = 0;
   function send(commands: Command[]) {
     if (receiver) throw Error("Concurrent engine requests");
     if (proc.exitCode !== null || proc.signalCode) throw failure();
+    const start = performance.now();
     const line = JSON.stringify(commands) + "\n";
     return new Promise<unknown>((resolve, reject) => {
-      receiver = resolve;
+      const sent = performance.now();
+      serialization += sent - start;
+      receiver = (value) => {
+        roundtrip += performance.now() - sent;
+        resolve(value);
+      };
       rejectPending = reject;
       proc.stdin.write(line);
       Promise.resolve(proc.stdin.flush()).catch(reject);
     });
   }
+  const runFrame = frameRunner(send);
   return {
-    async frame({ commands, finish }: FrameCommands, programs: Program[]) {
+    async frame(frame: FrameCommands, programs: Program[]) {
       backend = undefined;
-      const initial = started
-        ? [
-            { op: "wm.read_factory_settings", args: { use_empty: false } },
-            ...commands,
-          ]
-        : commands;
-      started = true;
-      if (initial.length) await send(initial);
-      if (programs.length) await direct(programs, send);
-      if (finish.length) await send(finish);
+      serialization = roundtrip = 0;
+      const stats = await runFrame(frame, programs);
+      if (trace && stats)
+        console.error(
+          "ASD3D_FRAME",
+          stats.submitted,
+          stats.total,
+          performance.now() - stats.evaluated - roundtrip - serialization,
+          serialization,
+          roundtrip,
+          stats.callbacks,
+        );
       return backend as
         { engine: string; device: string; hardware: string } | undefined;
     },
@@ -316,7 +423,7 @@ export async function query(
     await nativeFrame(
       engine.executable,
       dir,
-      { commands: [], finish: [], resources: engine.resources, device: "cpu" },
+      { commands: [], resources: engine.resources, device: "cpu" },
       [
         async (api) => {
           switch (kind) {

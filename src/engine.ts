@@ -27,7 +27,7 @@ export function engine() {
     [executable, "--background", "--factory-startup"],
     { env: { ...process.env, ASD3D_NATIVE_JOB: "probe" } },
   );
-  const device = /ASD3D_NATIVE_V1 (metal|cpu)/.exec(
+  const device = /ASD3D_NATIVE_V2 (metal|cpu)/.exec(
     result.stdout.toString(),
   )?.[1];
   if (!result.success || (device !== "cpu" && device !== "metal"))

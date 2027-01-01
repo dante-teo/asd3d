@@ -17,6 +17,24 @@ bun run compile
 
 Set `JOBS` to control build concurrency. The default is seven. The build stages `dist/native/<tag>/` beside the CLI. `bun run engine stage` repeats only staging after a successful build. Keep the complete native directory with the CLI. The standalone executable embeds Bun. FFmpeg with libx264 remains an external dependency for MP4 output.
 
+### Release build caches
+
+Manual Homebrew builds and scheduled tests on main share the same native caches. Each binary key includes the upstream lock, Apple toolchain and SDK, platform, [compiler action](../.github/actions/compile-native/action.yml) and a cache format version. Only an exact component hit skips its build.
+
+| Changed input | Work on a warm runner |
+| --- | --- |
+| CLI, runtime, docs or project files | Reuse both native components |
+| Blender bridge, Cycles, node discovery, overlay or headless flags | Rebuild Blender with cached compiler objects |
+| Mantaflow sources, headers or generator | Rebuild Mantaflow with its own compiler cache |
+| Staging filter | Reapply the filter to cached build outputs |
+| Pinned source or Apple toolchain | Rebuild both components |
+
+After a native miss, the workflow restores Git LFS objects by pin and runs `engine sync`. The separate `bun run engine blender` and `bun run engine flow` commands validate the checkout and build only their component. The compiler action saves each component’s ccache objects after compilation. The workflow saves binary outputs only after staging and verification. A previous object cache for the same toolchain and pin can seed a rebuild. See each build step's ccache statistics for measured hits. The normal local `bun run engine build` still runs both builds and stages them together.
+
+Every run stages the runtime from the Blender installation and the Mantaflow library and license, verifies it and builds the current CLI. Manual packaging caches the pinned Git source archive and library revision separately. A source-only miss uses `bun run engine checkout`, which skips the submodule and LFS downloads. Packaging verifies the source digest and extracts Blender notices from that archive. The release tarball, checksums and unpacked CLI checks run on every release.
+
+Keep cache inputs in [build.yml](../.github/workflows/build.yml) aligned with new native dependencies. Bump the base cache version for incompatible changes to the artifact layout.
+
 ### If the build rejects the checkout
 
 Before compiling Mantaflow or preparing the overlay, `bun run engine build` checks the pinned Blender and macOS library revisions and rejects staged or unstaged changes to tracked files. Untracked files are ignored by this check.
@@ -45,7 +63,36 @@ Run `bun run engine check` to compare the lock with the newest stable upstream t
 
 ## TypeScript and native boundaries
 
-[jobs.ts](../src/jobs.ts) resolves project settings, selects the device and runs each trusted shot or bake in a fresh Bun process. [worker.ts](../src/worker.ts) dispatches frame rendering, Cycles baking or simulation. [render.ts](../src/render.ts) owns video resume and output publication. [bakes.ts](../src/bakes.ts) publishes complete bake generations and checks them on playback. The worker compiles each frame into native instructions. [bridge.cc](native/bridge.cc) executes them through Blender's native reflection system (RNA), operators and dependency graph. [mesh.cc](native/mesh.cc) dispatches typed selections and arguments to the native BMesh operator registry. Native callbacks can submit more instructions and await queries over a private stdin/stdout stream. A shot keeps its native process open. Each frame starts from factory settings and new root pointers. The engine exits with the shot. Large meshes, point clouds and scalar fields use typed binary buffers. [volume.cc](native/volume.cc) writes temporary OpenVDB grids. Nothing is written into the source package.
+[jobs.ts](../src/jobs.ts) resolves project settings, selects the device and runs each trusted shot or bake in a fresh Bun process. [worker.ts](../src/worker.ts) dispatches frame rendering, Cycles baking or simulation. [render.ts](../src/render.ts) owns video resume and output publication. [bakes.ts](../src/bakes.ts) publishes complete bake generations and checks them on playback. The worker compiles each frame into native instructions. [bridge.cc](native/bridge.cc) executes them through Blender's native reflection system (RNA), operators and dependency graph. [mesh.cc](native/mesh.cc) dispatches typed selections and arguments to the native BMesh operator registry. Native callbacks can submit more instructions and await queries over a private stdin/stdout stream. A shot keeps its native process open. [incremental.ts](../src/incremental.ts) groups compiled commands by stable object ID, compares immutable signatures and hashes each binary payload. The first frame builds the scene. Compatible frames send changed properties and geometry. The bridge holds the render context and Cycles session until release. The build overlay refreshes the small pipeline graph separately from the persistent engine graph. The engine exits with the shot.
+
+A native read flushes a complete isolated frame before answering. Unsupported operations and incompatible command streams also use full construction. The compiler separates rig setup, user callbacks and camera direction. The frame runner releases the render context before replacing Blender Main. Native protocol V2 requires a rebuilt engine.
+
+### Frame update invariants
+
+- Compare owner groups before the shared command stream. A callback can refer to the same object by a different RNA path. Replay later assignments to fields touched by compiled edits, then apply final render settings.
+- Camera direction can modify projection and transforms after the comparison. Restore the authored camera settings before directing the next frame. Set the projection explicitly in both directions so a perspective shot cannot inherit `ORTHO`.
+- A position-only update preserves vertex groups. When `BKE_mesh_nomain_to_mesh` replaces geometry, even a UV or face-index change can discard weights. Replay the affected mesh's vertex groups and weight batches. The armature modifier survives replacement.
+- Keep shared embedded images in shot scratch space. Give generated OpenVDB grids unique frame paths and remove the previous frame directory only after the next frame renders successfully. The worker cleans up the remaining scratch files when the shot ends.
+
+The [persistent render test](../tests/production.test.ts) compares sequence frames with isolated renders and checks graph reuse. The [volume test](../tests/render.test.ts) checks that current grids remain available while obsolete grids are removed.
+
+### Reading a frame trace
+
+With `ASD3D_TRACE=1` and `--verbose`, stderr reports the following records. Durations are in milliseconds.
+
+| Record | Fields in order |
+| --- | --- |
+| ASD3D_WORKER | frame number, evaluation, preparation, publication |
+| ASD3D_FRAME | submitted and total command counts excluding render, diff and staging, JSON encoding, round trip, callback evaluation |
+| ASD3D_BATCH | native JSON parsing, command execution |
+| ASD3D_PIPELINE | pipeline graph, full render pipeline, file writing |
+| ASD3D_ENGINE | graph reuse flag, engine graph evaluation, renderer call |
+
+The first field of `ASD3D_ENGINE` is 1 when the engine already had a dependency graph at initialization. Engine measurements are inside the pipeline time. The round trip includes every native request for the frame, including camera queries. Subtract the sum of native batch times to estimate transport and scheduling overhead.
+
+`ASD3D fallback: isolated frame` indicates that a callback needed immediate execution or the frame was already isolated. These frames omit `ASD3D_FRAME`. With `ASD3D fallback: incompatible construction`, the worker rebuilds the scene and uses that frame as the baseline for subsequent comparisons.
+
+Large meshes, point clouds and scalar fields use typed binary buffers. [volume.cc](native/volume.cc) writes temporary OpenVDB grids. Nothing is written into the source package.
 
 [spatial.cc](native/spatial.cc) reads evaluated objects, world transforms, camera matrices and triangle buffers from the render dependency graph. [spatial.ts](../src/spatial.ts) uses those snapshots for projection and mesh queries. [cameras.ts](../src/cameras.ts) applies camera direction after native callbacks. Review and profile use the same worker and native session protocol without writing a rendered frame.
 

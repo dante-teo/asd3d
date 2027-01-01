@@ -318,3 +318,171 @@ test("device resolution distinguishes simulation from GPU baking and playback", 
     ),
   ).toBe("metal");
 });
+
+test("incremental frames preserve IDs across reorder, material splits, deformation and topology changes", async () => {
+  const { snapshot, changes, recordable } =
+    await import("../src/incremental.ts");
+  const lib = loadProject("examples/Studio.asd3d");
+  const poster = lib.get("shot:poster");
+  if (poster.kind !== "shot") throw Error("Missing poster");
+  const job = plan(lib, poster.data, { device: "cpu" });
+  const { ctx } = await (await loadEntries(job))(job.start);
+  const compile = compiler();
+  async function state(step: number) {
+    const stable: Nodes = {
+      main: { camera: [0, -4, 1] },
+      lamp: { light: [2, 1, 3] },
+      still: { box: 1 },
+    };
+    const moving: Nodes = {
+      cloth: {
+        mesh: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, step],
+          [1, 1, 1],
+        ],
+        faces: step < 2 ? [[0, 1, 2]] : [[0, 1, 3]],
+        material: { roughness: step ? 0.9 : 0.45 },
+      },
+    };
+    const { commands, sequence } = await compile(
+      step ? { ...moving, ...stable } : { ...stable, ...moving },
+      ctx,
+      undefined,
+      "/tmp/" + step,
+      { persistent: true },
+    );
+    return snapshot(commands, sequence);
+  }
+  try {
+    const a = await state(0),
+      b = await state(1),
+      c = await state(2);
+    expect(changes(a, a)).toEqual([]);
+    const patch = changes(a, b)!;
+    expect(patch).toHaveLength(2);
+    expect(patch[0]).toMatchObject({
+      name: "cloth",
+      replace: true,
+      positions: true,
+    });
+    expect(patch[1]?.args).toMatchObject({ default_value: 0.9 });
+    expect(changes(b, c)).toMatchObject([
+      { name: "cloth", replace: true, positions: false },
+    ]);
+    expect(recordable({ op: "object.delete" })).toBeFalse();
+    expect(recordable({ simulate: 1, to: 5 })).toBeFalse();
+    expect(recordable({ key: "scene" })).toBeFalse();
+  } finally {
+    compile.dispose();
+  }
+});
+
+test("incremental writes preserve final overrides and snapshot mutable input", async () => {
+  const { changes, snapshot } = await import("../src/incremental.ts");
+  const input = { resolution_x: 400 };
+  const frame = () =>
+    snapshot([
+      { set: "scene.render", args: input },
+      { set: "scene.render", args: { resolution_x: 800 } },
+    ]);
+  const before = await frame();
+  input.resolution_x = 500;
+  expect(changes(before, await frame())).toEqual([
+    { set: "scene.render", args: { resolution_x: 500 } },
+    { set: "scene.render", args: { resolution_x: 800 } },
+  ]);
+});
+
+test("callback overrides survive owner edits through a different native path", async () => {
+  const { frameRunner } = await import("../src/native.ts");
+  const sent: Record<string, unknown>[] = [];
+  const run = frameRunner(async (batch) => {
+    sent.push(...batch);
+  });
+  const path = 'data.objects["hero"]';
+  async function frame(x: number) {
+    const move = { set: "native1_1", args: { location: [x, 0, 0] } };
+    await run(
+      {
+        commands: [move],
+        sequence: {
+          owners: new Map([[move, "hero"]]),
+          directedFields: new Set(),
+          file: "unused",
+          bytes: new Blob(),
+        },
+      },
+      [(b) => b.set(path, { location: [7, 0, 0], hide_render: false })],
+    );
+  }
+  await frame(1);
+  sent.length = 0;
+  await frame(2);
+  expect(sent).toEqual([
+    { set: "native1_1", args: { location: [2, 0, 0] } },
+    { set: path, args: { location: [7, 0, 0] } },
+  ]);
+  sent.length = 0;
+  await frame(2);
+  expect(sent).toEqual([]);
+});
+
+test("native reads flush a clean frame once and invalidate the previous delta", async () => {
+  const { frameRunner } = await import("../src/native.ts");
+  const sent: Record<string, unknown>[] = [];
+  const run = frameRunner(async (batch) => {
+    sent.push(...batch);
+    return batch.at(-1)?.get ? 7 : undefined;
+  });
+  const sequence = {
+    owners: new Map(),
+    directedFields: new Set<Record<string, unknown>>(),
+    bytes: new Blob(),
+    file: "unused",
+    rig: (b: import("../src/native.ts").Session) =>
+      b.op("object.mode_set", { mode: "POSE" }),
+    direction: (b: import("../src/native.ts").Session) =>
+      b.set("camera", { lens: 30 }),
+  };
+  const frame = {
+    commands: [{ primitive: { sphere: 1 }, as: "hero", name: "hero" }],
+    sequence,
+    render: { render: 7 },
+  };
+  await run(frame, []);
+  sent.length = 0;
+  await run(frame, []);
+  expect(sent).toEqual([
+    { set: "camera", args: { lens: 30 } },
+    { render: 7, persistent: true },
+  ]);
+  sent.length = 0;
+  let calls = 0;
+  await run(frame, [
+    async (b) => {
+      calls++;
+      b.set("scene", { frame_current: 7 });
+      expect(await b.get("scene.frame_current")).toBe(7);
+      b.set("hero", { hide_render: true });
+    },
+  ]);
+  expect(calls).toBe(1);
+  expect(sent.map((c) => c.op ?? c.set ?? c.get ?? Object.keys(c)[0])).toEqual([
+    "release",
+    "wm.read_factory_settings",
+    "primitive",
+    "object.mode_set",
+    "scene",
+    "scene.frame_current",
+    "hero",
+    "camera",
+    "render",
+  ]);
+  expect(sent.at(-1)).toEqual({ render: 7 });
+  sent.length = 0;
+  await run(frame, []);
+  expect(sent.filter((c) => c.primitive)).toHaveLength(1);
+  expect(sent.at(-1)).toEqual({ render: 7, persistent: true });
+});

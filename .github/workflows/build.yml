@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'schedule' && 'Daily render tests' || 'Build 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '23 18 * * *'
+    - cron: "23 18 * * *"
 
 permissions:
   contents: read
@@ -17,8 +17,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 300
     env:
-      JOBS: '3'
-      HOMEBREW_NO_AUTO_UPDATE: '1'
+      JOBS: "3"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,24 +26,91 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.5.0"
-      - name: Prepare Apple silicon toolchain
+      - name: Identify native inputs
+        id: inputs
         run: |
+          set -euo pipefail
           test "$(uname -m)" = arm64
           test "$(bun --version)" = "$(bun -p 'require("./package.json").packageManager.split("@")[1]')"
-          for tool in cmake ninja git-lfs ffmpeg; do
+          echo "tag=$(bun -p 'require("./engine/upstream.lock.json").tag')" >> "$GITHUB_OUTPUT"
+          toolchain=$( { xcodebuild -version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version; } | shasum -a 256 | cut -d' ' -f1)
+          echo "base=macos26-arm64-v2-$toolchain-${{ hashFiles('engine/upstream.lock.json', '.github/actions/compile-native/action.yml') }}" >> "$GITHUB_OUTPUT"
+          command -v ffmpeg || brew install ffmpeg
+          bun install --frozen-lockfile
+
+      # Only exact matches may skip compilation. Always run the current staging
+      # filter, probe and linkage checks on the combined artifacts.
+      - name: Restore Blender installation
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: blender
+        with:
+          path: &blender-path |
+            .build/native-install/Blender.app/Contents
+            .build/native-${{ steps.inputs.outputs.tag }}/CMakeCache.txt
+          key: blender-${{ steps.inputs.outputs.base }}-${{ hashFiles('engine/headless.cmake', 'engine/native/*.*', '!engine/native/stage.ts', '!engine/native/releases.ts') }}
+      - name: Restore Mantaflow library
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: flow
+        with:
+          path: &flow-path |
+            .build/mantaflow-${{ steps.inputs.outputs.tag }}/libasd_manta.dylib
+            .build/mantaflow-${{ steps.inputs.outputs.tag }}/MANTAFLOW-LICENSE
+          key: flow-${{ steps.inputs.outputs.base }}-${{ hashFiles('engine/native/flow/**') }}
+
+      - name: Prepare compilers on a native miss
+        if: &compile steps.blender.outputs.cache-hit != 'true' || steps.flow.outputs.cache-hit != 'true'
+        run: |
+          for tool in cmake ninja git-lfs ccache; do
             command -v "$tool" || brew install "$tool"
           done
-          bun install --frozen-lockfile
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: github.event_name == 'schedule'
-        id: native
+      - name: Reuse pinned Git LFS downloads
+        if: *compile
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: dist/native
-          key: native-macos-26-arm64-${{ hashFiles('engine/**') }}
-      - run: bun run engine sync
-        if: steps.native.outputs.cache-hit != 'true'
-      - run: bun run engine build
-        if: steps.native.outputs.cache-hit != 'true'
+          path: .build/lfs/objects
+          key: lfs-macos-arm64-v1-${{ hashFiles('engine/upstream.lock.json') }}
+      - name: Sync pinned source and libraries
+        if: *compile
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: lfs.storage
+          GIT_CONFIG_VALUE_0: ${{ github.workspace }}/.build/lfs
+        run: bun run engine sync
+      - name: Build Mantaflow
+        if: &build-flow steps.flow.outputs.cache-hit != 'true'
+        uses: ./.github/actions/compile-native
+        with:
+          component: flow
+          binary-key: ${{ steps.flow.outputs.cache-primary-key }}
+          base: ${{ steps.inputs.outputs.base }}
+      - name: Build Blender
+        if: &build-blender steps.blender.outputs.cache-hit != 'true'
+        uses: ./.github/actions/compile-native
+        with:
+          component: blender
+          binary-key: ${{ steps.blender.outputs.cache-primary-key }}
+          base: ${{ steps.inputs.outputs.base }}
+      - name: Stage and verify native runtime
+        run: bun run engine stage
+      - name: Save Mantaflow library
+        if: *build-flow
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *flow-path
+          key: ${{ steps.flow.outputs.cache-primary-key }}
+      - name: Save Blender installation
+        if: *build-blender
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *blender-path
+          key: ${{ steps.blender.outputs.cache-primary-key }}
+
+      - name: Restore pinned release source archive
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .build/release-source
+          key: release-source-v1-${{ hashFiles('engine/upstream.lock.json', '.github/source.ts') }}
       - run: bun run build && bun run compile
       - run: ./asd3d doctor
       - run: bun run test:render

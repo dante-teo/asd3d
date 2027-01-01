@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -123,5 +124,6 @@ set_target_properties(asd_manta PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL
     )
       throw Error("Mantaflow build failed");
   }
+  copyFileSync(join(source, "LICENSE"), join(build, "MANTAFLOW-LICENSE"));
 }
 if (import.meta.main) buildFlow();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless RNA transport. All scene authoring and scheduling live in TypeScript.
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -42,6 +43,7 @@
 #include "WM_types.hh"
 
 namespace blender {
+void asd_set_sequence(Render *);
 bool asd_has_metal();
 std::string asd_cycles_device();
 nlohmann::ordered_json asd_edit_mesh(Main *, Mesh *, const nlohmann::ordered_json &, Mesh *);
@@ -52,6 +54,7 @@ void asd_write_volume(const std::string &,
                       const std::vector<std::string> &);
 void asd_cycles_init(const char *, bool);
 void asd_cycles_exit();
+void asd_cycles_persistent(bool);
 nlohmann::ordered_json asd_snapshot(bContext *, const std::string &);
 Object *asd_strands(bContext *, const nlohmann::ordered_json &);
 int asd_run(bContext *, const char *);
@@ -107,6 +110,16 @@ struct Bridge {
   Main *main;
   Scene *scene;
   std::map<string, PointerRNA> handles;
+  Render *sequence = nullptr;
+  void finish_sequence()
+  {
+    if (sequence) {
+      asd_cycles_persistent(false);
+      asd_set_sequence(nullptr);
+      RE_FreeRender(sequence);
+      sequence = nullptr;
+    }
+  }
   bool metal;
   Bridge(bContext *ctx, bool gpu)
       : C(ctx), main(CTX_data_main(C)), scene(CTX_data_scene(C)), metal(gpu)
@@ -803,6 +816,17 @@ struct Bridge {
     throw runtime_error("Expected a numeric or boolean collection field");
   }
 
+  Object *existing_object(const Json &cmd, int type)
+  {
+    const auto ptr = resolve(cmd.at("as"));
+    if (!RNA_struct_is_a(ptr.type, RNA_Object) || !ptr.data)
+      throw runtime_error("Invalid incremental object");
+    auto *ob = static_cast<Object *>(ptr.data);
+    if (ob->type != type || !ob->data)
+      throw runtime_error("Incremental object type changed");
+    return ob;
+  }
+
   void points(const Json &cmd)
   {
     const int count = cmd.at("points");
@@ -816,12 +840,16 @@ struct Bridge {
     auto radius = cloud->radius_for_write();
     file.read(reinterpret_cast<char *>(position.data()), count * sizeof(float3));
     file.read(reinterpret_cast<char *>(radius.data()), count * sizeof(float));
-    auto *ob = BKE_object_add(main,
-                              scene,
-                              CTX_data_view_layer(C),
-                              OB_POINTCLOUD,
-                              cmd.at("name").get_ref<const string &>().c_str());
-    BKE_pointcloud_nomain_to_pointcloud(cloud, reinterpret_cast<PointCloud *>(ob->data));
+    auto *ob = cmd.value("replace", false) ?
+                   existing_object(cmd, OB_POINTCLOUD) :
+                   BKE_object_add(main,
+                                  scene,
+                                  CTX_data_view_layer(C),
+                                  OB_POINTCLOUD,
+                                  cmd.at("name").get_ref<const string &>().c_str());
+    auto *dst = reinterpret_cast<PointCloud *>(ob->data);
+    BKE_pointcloud_nomain_to_pointcloud(cloud, dst);
+    DEG_id_tag_update(&dst->id, ID_RECALC_GEOMETRY);
     handles[cmd.at("as").get<string>()] = RNA_id_pointer_create(&ob->id);
   }
   Json capture(const Json &cmd)
@@ -877,13 +905,16 @@ struct Bridge {
 
   void add_mesh(const Json &cmd, Mesh *m)
   {
-    auto *ob = BKE_object_add(main,
-                              scene,
-                              CTX_data_view_layer(C),
-                              OB_MESH,
-                              cmd.at("name").get_ref<const string &>().c_str());
+    auto *ob = cmd.value("replace", false) ?
+                   existing_object(cmd, OB_MESH) :
+                   BKE_object_add(main,
+                                  scene,
+                                  CTX_data_view_layer(C),
+                                  OB_MESH,
+                                  cmd.at("name").get_ref<const string &>().c_str());
     auto *mesh = reinterpret_cast<Mesh *>(ob->data);
     BKE_mesh_nomain_to_mesh(m, mesh, ob);
+    DEG_id_tag_update(&mesh->id, ID_RECALC_GEOMETRY);
     bke::mesh_ensure_default_uv_map(*mesh);
     bke::mesh_ensure_active_uv_map(*mesh);
     handles[cmd.at("as").get<string>()] = RNA_id_pointer_create(&ob->id);
@@ -947,6 +978,16 @@ struct Bridge {
     for (const auto &v : positions)
       if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
         throw runtime_error("Non-finite mesh coordinates");
+    if (cmd.value("positions", false)) {
+      auto *ob = existing_object(cmd, OB_MESH);
+      auto *dst = reinterpret_cast<Mesh *>(ob->data);
+      if (dst->verts_num != nv)
+        throw runtime_error("Mesh position count changed");
+      dst->vert_positions_for_write().copy_from(positions);
+      dst->tag_positions_changed();
+      DEG_id_tag_update(&dst->id, ID_RECALC_GEOMETRY);
+      return;
+    }
     if (polygon) {
       read(edges);
       for (const auto &edge : edges)
@@ -1012,6 +1053,10 @@ struct Bridge {
   {
     const string alias = cmd.value("as", "");
     const Json args = cmd.value("args", Json::object());
+    if (cmd.contains("release")) {
+      finish_sequence();
+      return nullptr;
+    }
     if (cmd.contains("capture"))
       return capture(cmd);
     if (cmd.contains("snapshot"))
@@ -1208,12 +1253,20 @@ struct Bridge {
         write(settings, "color_mode", "RGBA");
       }
       Reports reports;
-      auto *re = RE_NewSceneRender(scene);
+      auto *re = sequence ? sequence : RE_NewSceneRender(scene);
+      if (cmd.value("persistent", false) && !sequence) {
+        sequence = re;
+        asd_set_sequence(re);
+        if (read(resolve("scene.render"), "engine") == "CYCLES") {
+          scene->r.mode |= R_PERSISTENT_DATA;
+          asd_cycles_persistent(true);
+        }
+      }
       RE_SetReports(re, &reports.list);
       RE_RenderFrame(re, main, scene, nullptr, nullptr, cmd.at("render").get<int>(),
                      cmd.value("subframe", 0.0f), true);
       RE_SetReports(re, nullptr);
-      RE_FreeRender(re);
+      if (!sequence) RE_FreeRender(re);
       reports.check();
       if (G.is_break)
         throw runtime_error("Render interrupted");
@@ -1241,7 +1294,7 @@ int asd_run(bContext *C, const char *request)
 {
   try {
     if (string(request) == "probe") {
-      std::cout << "ASD3D_NATIVE_V1 " << (asd_has_metal() ? "metal" : "cpu") << std::endl;
+      std::cout << "ASD3D_NATIVE_V2 " << (asd_has_metal() ? "metal" : "cpu") << std::endl;
       asd_cycles_exit();
       return 0;
     }
@@ -1267,10 +1320,20 @@ int asd_run(bContext *C, const char *request)
     while (std::getline(std::cin, line)) {
       if (line == "end")
         break;
-      auto response = batch(Json::parse(line));
+      using Clock = std::chrono::steady_clock;
+      const auto start = Clock::now();
+      auto commands = Json::parse(line);
+      const auto parsed = Clock::now();
+      auto response = batch(commands);
+      if (getenv("ASD3D_TRACE")) {
+        using Ms = std::chrono::duration<double, std::milli>;
+        std::cout << "\nASD3D_BATCH " << Ms(parsed-start).count() << " "
+                  << Ms(Clock::now()-parsed).count() << std::endl;
+      }
       std::cout << "\nASD3D_REPLY " << response.dump() << std::endl;
     }
     batch(input.at("finish"));
+    bridge.finish_sequence();
     asd_cycles_exit();
     return 0;
   }

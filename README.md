@@ -153,6 +153,8 @@ In `shots/reverse/animate.ts`, change `180` to `-180`. Only the copy changes. Ed
 
 Video exports are silent H.264 MP4 files.
 
+Render the whole shot in one command to reuse the Blender scene across compatible frames. Use `--sequence` for numbered PNGs. Each separate `--frame` invocation starts a new renderer. Existing projects get scene reuse automatically. See [animation and frame reuse](docs/project.md#animation-and-frame-reuse).
+
 The frame interval includes both endpoints and FPS must be an integer. Interrupted video jobs keep intermediate frames. Retry with the same options and `--resume`. Reserve enough free space for all frames. See [resume limitations](docs/project.md#resuming-video).
 
 ## Clear cached frames

@@ -60,7 +60,7 @@ export function stage() {
       flow,
     );
     cpSync(
-      join(root, ".build/sources", pin.tag, "extern/mantaflow/LICENSE"),
+      join(root, ".build/mantaflow-" + pin.tag, "MANTAFLOW-LICENSE"),
       join(temp, "MANTAFLOW-LICENSE"),
     );
     const exe = join(temp, "bin/Blender");
@@ -94,7 +94,7 @@ export function stage() {
     });
     if (
       !result.success ||
-      !result.stdout.toString().includes("ASD3D_NATIVE_V1")
+      !result.stdout.toString().includes("ASD3D_NATIVE_V2")
     )
       throw Error("Probe failed: " + result.stdout + " " + result.stderr);
     const assets = "Resources/" + version + "/scripts/addons_core/cycles";

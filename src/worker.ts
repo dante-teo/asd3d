@@ -136,7 +136,7 @@ async function bakeCycles(
   const actual = await nativeFrame(
     renderer.executable,
     scratch,
-    { device, resources: renderer.resources, commands, finish: [] },
+    { device, resources: renderer.resources, commands },
     programs,
     job.verbose,
   );
@@ -182,7 +182,6 @@ async function simulate({ job, compile, evaluate, scratch }: Context) {
         device,
         resources: renderer.resources,
         commands,
-        finish: [],
       },
       programs,
       job.verbose,
@@ -241,6 +240,8 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
       analysis?.frames.length ??
       preview?.tiles.length ??
       job.end - job.start + 1;
+    const persistent = count > 1 && !analysis && !preview?.object;
+    let previousFrameDir: string | undefined;
     for (let index = 0; index < count; index++) {
       const tile = preview?.tiles[index];
       const frame = analysis?.frames[index] ?? tile?.frame ?? job.start + index;
@@ -275,8 +276,8 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
         height: tile?.height ?? height,
         samples: requested,
       });
-      // Blender caches volume grids by absolute path across scene resets.
-      // Different frames must never reuse a volume or embedded texture path.
+      const evaluated = performance.now();
+      // Changed volume grids need unique absolute paths, even after a reset.
       const frameDir = mkdtempSync(join(scratch, "frame-" + frame + "-"));
       const cache = job.simulation
         ? cachedFrame(job.simulation, nodes, ctx)
@@ -284,22 +285,19 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
       const live = job.lighting
         ? lightingNodes(nodes, { baked: job.lighting.atlas, base }).nodes
         : nodes;
-      const { commands, programs, bytes, parts, strands } = await compile(
-        live,
-        ctx,
-        camera,
-        frameDir,
-        {
+      const { commands, programs, bytes, parts, strands, sequence } =
+        await compile(live, ctx, camera, frameDir, {
+          persistent,
+          textureFolder: scratch,
           lighting: job.lighting,
           cache,
           device,
           cameraOptional: !!analysis,
           hairDensity: tile?.density,
-        },
-      );
+        });
       if (tile?.density === 1 && !strands)
         throw Error("Hair comparison needs a non-empty strands node");
-      await Bun.write(join(frameDir, "scene.bin"), bytes);
+      if (!sequence) await Bun.write(join(frameDir, "scene.bin"), bytes);
       session ??= await nativeSession(
         renderer.executable,
         scratch,
@@ -326,7 +324,7 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
             elapsedMs: performance.now() - started,
           });
         });
-        await session.frame({ commands, finish: [] }, programs);
+        await session.frame({ commands }, programs);
         rmSync(frameDir, { recursive: true, force: true });
         continue;
       }
@@ -374,17 +372,20 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
           },
         },
         sampleCommand(engine, requested),
-      ];
-      finish.push(
         { update: true },
-        {
-          render: Math.floor(frame),
-          subframe: frame % 1,
-          camera,
-          alpha: (!job.video || !!preview) && format !== "JPEG",
-        },
+      ];
+      const render = {
+        render: Math.floor(frame),
+        subframe: frame % 1,
+        camera,
+        alpha: (!job.video || !!preview) && format !== "JPEG",
+      };
+      const ready = performance.now();
+      const actual = await session.frame(
+        { commands, finish, render, sequence },
+        programs,
       );
-      const actual = await session.frame({ commands, finish }, programs);
+      const rendered = performance.now();
       if (actual?.engine !== engine || actual.device !== device)
         throw Error("Unverified native render device");
       hardware = actual.hardware;
@@ -392,6 +393,14 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
         throw Error("Native renderer did not produce " + temp);
       const sha256 = log?.publish(frame, temp, path);
       if (!log) renameSync(temp, path);
+      if (process.env.ASD3D_TRACE)
+        console.error(
+          "ASD3D_WORKER",
+          frame,
+          evaluated - started,
+          ready - evaluated,
+          performance.now() - rendered,
+        );
       timings.push({
         frame,
         samples: requested,
@@ -400,7 +409,12 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
         sha256,
         elapsedMs: performance.now() - started,
       });
-      rmSync(frameDir, { recursive: true, force: true });
+      // Blender may still read the current grids until the next frame renders.
+      // Shared textures live in the shot directory, outside this rotation.
+      if (previousFrameDir)
+        rmSync(previousFrameDir, { recursive: true, force: true });
+      previousFrameDir = frameDir;
+      rmSync(join(frameDir, "scene.bin"), { force: true });
     }
     await session?.close();
     if (analysis) return { frames, checks: checks.report() };

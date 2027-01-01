@@ -53,6 +53,7 @@ export function materialLibrary(
   alias: () => string,
   folder: string,
   ctx: Frame,
+  session?: { owner: () => string; textures: WeakMap<object, string> },
 ) {
   const materials = new Map<string, string>();
   const images = new Map<string, string>();
@@ -60,15 +61,17 @@ export function materialLibrary(
   function embedded(texture?: Texture | null) {
     const bitmap = texture?.image as Bitmap | undefined;
     if (!bitmap) return;
-    let file = bitmaps.get(bitmap);
+    let file = session?.textures.get(bitmap) ?? bitmaps.get(bitmap);
     if (!file) {
-      file = join(folder, "texture-" + bitmaps.size + ".png");
+      // The shot directory is shared across frames, but bitmaps is frame-local.
+      file = join(folder, "texture-" + crypto.randomUUID() + ".png");
       const { width, height, data } = bitmap;
       writeFileSync(
         file,
         PNG.sync.write({ width, height, data: Buffer.from(data) } as PNG),
       );
       bitmaps.set(bitmap, file);
+      session?.textures.set(bitmap, file);
     }
     return file;
   }
@@ -164,13 +167,13 @@ export function materialLibrary(
   }
 
   function attach(ob: string, m: Surface) {
-    const key = JSON.stringify(m);
+    const key = JSON.stringify([session?.owner(), m]);
     let id = materials.get(key);
     if (!id) {
       id = alias();
       commands.push({
         call: "data.materials.new",
-        args: { name: "Surface " + materials.size },
+        args: { name: "Surface " + (session ? id : materials.size) },
         as: id,
       });
       materials.set(key, id);
