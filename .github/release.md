@@ -1,13 +1,12 @@
-asd3d 0.2.0 adds smart lighting bakes, shared project libraries and interactive previews. Run `asd3d skills` for the workflow index or `asd3d skills baking delivery` for the new lighting and preview controls.
+asd3d 0.2.1 speeds up smart lighting scans, repeat bakes and baked animation rendering. Existing projects keep the same commands and file format.
 
 ## What changed
 
-- Scan every shot for moving objects and animated materials with `bake --scene ID --dry-run --json`. Inspect missing coverage, stale maps and possible double lighting before using `--smart` to rebuild affected regions.
-- Pin shared scenes, scripts and assets with `library`, override individual resources locally and use `pack` to produce a portable project.
-- Start `preview --interactive --json` to share a local session between a browser and an agent. Scrub video, inspect objects and see edits at the current frame.
-- Reuse valid frames with `render --resume`. JSON reports now include stage timings, reasons for full rebuilds and source locations for project errors.
+- Shots with independent motion can reuse compiled geometry and validated baked surfaces across frames. Render the whole shot with `--baked --sequence` to take advantage of reuse.
+- Native callbacks that move an object through a shader reference run in isolation so their overrides survive pose updates.
+- Use `asd3d skills baking` to interpret `timings[].incremental.mode` and check which lighting regions need rebaking.
 
-The CLI now includes the agent workflow guide. Replace references to the former standalone skill with `asd3d skills`.
+In a 231-frame Cycles CPU test at 10% scale and one sample, elapsed time fell from 66.27 to 8.39 seconds. All 375 frames across four validation sequences matched the previous release pixel for pixel. See the [benchmark settings and results](https://github.com/dante-teo/asd3d/blob/v0.2.1/engine/benchmarks.md#smart-lighting-sequences).
 
 ## Upgrade with Homebrew
 
@@ -37,6 +36,6 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.
 
-[Project guide](https://github.com/dante-teo/asd3d/blob/v0.2.0/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.2.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.2.0/engine/README.md)
+[Project guide](https://github.com/dante-teo/asd3d/blob/v0.2.1/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.2.1/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.2.1/engine/README.md)
 
 The Blender source archive contains the pinned upstream Git tree with Git LFS pointers. Use the source build instructions to fetch the pinned libraries and apply the asd3d overlay.
