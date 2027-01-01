@@ -356,7 +356,24 @@ One region includes the whole static scene by default. Use `bakeRegions` in scen
 }
 ```
 
-Members match exact names and nested paths. Each region sees its own meshes, transitive dependencies, unassigned meshes, static lights and world. Unassigned meshes receive lighting from the full static set. Declare both directions when regions exchange light. Omitting a dependency also excludes its shadows and reflections. The Gallery example shows two-way dependencies. Playback checks the evaluated scene before applying cached surfaces, so each frame needs a fresh native scene.
+Members match exact names and nested paths. Each region sees its own meshes, transitive dependencies, unassigned meshes, static lights and world. Unassigned meshes receive lighting from the full static set. Declare both directions when regions exchange light. Omitting a dependency also excludes its shadows and reflections. The Gallery example shows two-way dependencies. Playback checks the evaluated scene before applying cached surfaces.
+
+#### Diagnose scene reuse during playback
+
+Render the whole shot in one invocation to keep compiled geometry and verified baked surfaces in memory across frames.
+
+```sh
+asd3d render examples/Gallery.asd3d --shot close --baked --sequence --json
+```
+
+Check `timings[].incremental.mode` in the render JSON. This reports how the worker prepared each frame. A scene rebuild can still use the baked files on disk. Check [region actions](#check-what-needs-rebaking) separately.
+
+- `incremental` reuses the validated scene. Scene and shot scripts still run. For independent transforms, the worker checks geometry, materials, hierarchy, lights, camera settings and supported native writes before sending changed poses.
+- `rebuild` constructs and validates the scene. Moving a baked receiver or its parent triggers fresh validation. Constraints and simulation also require full validation.
+- `isolated` runs a native read or unsupported write in a fresh scene. The next eligible frame rebuilds before reuse resumes.
+- `cached` reuses a verified output frame during resume.
+
+For native callbacks, the worker compares the writes produced on each frame. Identical shader edits such as setting a socket's `default_value` can reuse the scene. A write through a shader's object reference can move a live actor. Both `b.set("coords.object", { location: [0, 0, 0] })` and `b.set("coords", { "object.location": [0, 0, 0] })` require isolation so the override applies after each pose change. When the scene script controls the actor's position, set its `at` directly to keep independent motion eligible for reuse.
 
 #### Check what needs rebaking
 

@@ -9,7 +9,7 @@ import { maxFrame } from "./schema.ts";
 import { namedItem } from "./rna.ts";
 import { bakeTexture } from "./texture.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { SceneSnapshot, type Snapshot } from "./spatial.ts";
+import { lightingSnapshot, SceneSnapshot, type Snapshot } from "./spatial.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -26,6 +26,8 @@ export type MeshSize = { vertices: number; corners: number };
 export type Session = Omit<Native, "spatial"> & {
   enqueue(commands: Command[]): void;
   spatial(): Promise<SceneSnapshot>;
+  lightingSnapshot(): Promise<ReturnType<typeof lightingSnapshot>>;
+  properties(paths: string[]): Promise<unknown[]>;
   capture(
     mesh: string,
     file: string,
@@ -90,20 +92,27 @@ export async function direct(
     if (batch.length) queue = queue.then(() => send(batch, !!last));
     return queue;
   }
+  async function readSnapshot<T>(create: (data: Snapshot, bytes: Buffer) => T) {
+    const dir = mkdtempSync(join(tmpdir(), "asd3d-snapshot-"));
+    try {
+      const snapshot = join(dir, "geometry.bin");
+      const info = (await flush({ snapshot })) as Snapshot;
+      return create(info, readFileSync(snapshot));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   const api: Session = {
     enqueue(commands) {
       for (const command of commands) pending.push(command);
     },
-    async spatial() {
-      const dir = mkdtempSync(join(tmpdir(), "asd3d-snapshot-"));
-      try {
-        const snapshot = join(dir, "geometry.bin");
-        const info = (await flush({ snapshot })) as Snapshot;
-        return new SceneSnapshot(info, readFileSync(snapshot));
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
+    spatial: () =>
+      readSnapshot((data, bytes) => new SceneSnapshot(data, bytes)),
+    lightingSnapshot: () => readSnapshot(lightingSnapshot),
+    properties: (paths) =>
+      paths.length
+        ? (flush({ properties: paths }) as Promise<unknown[]>)
+        : Promise.resolve([]),
     bake: (object, options) => bakeTexture(api, [object], options),
     capture: (capture, file, uv, dual) =>
       flush({ capture, file, uv, dual }) as Promise<MeshSize>,
@@ -169,9 +178,15 @@ export async function direct(
 }
 
 type Settings = { resources: string; device: string };
+export type MotionFrame = {
+  plan(writes: Command[]): Command[] | "validate" | "isolate";
+  observe: Program;
+};
 type FrameCommands = {
   commands: Command[];
   sequence?: SequenceFrame;
+  motion?: MotionFrame;
+  binary?: { file: string; bytes: Blob };
   finish?: Command[];
   render?: Command;
 };
@@ -183,14 +198,15 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
   let previous: SceneState | undefined;
 
   return async function runFrame(
-    { commands, sequence, finish = [], render }: FrameCommands,
+    { commands, sequence, finish = [], render, motion, binary }: FrameCommands,
     programs: Program[],
   ) {
     const start = performance.now();
     async function submit(batch: Command[]) {
       if (!batch.length) return;
-      if (sequence?.bytes.size && batch.some((c) => c.file === sequence.file))
-        await Bun.write(sequence.file, sequence.bytes);
+      const data = sequence ?? binary;
+      if (data?.bytes.size && batch.some((c) => c.file === data.file))
+        await Bun.write(data.file, data.bytes);
       await send(batch);
     }
     async function fresh(batch: Command[]) {
@@ -202,7 +218,7 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
 
     // A native observation commits all pending construction on a clean scene.
     // Continue the same invocation so a callback never runs twice.
-    let isolated = !sequence;
+    let isolated = !sequence && !motion;
     let owner: string | undefined;
     let reason = isolated
       ? "single-or-isolated"
@@ -213,7 +229,11 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
     if (isolated) await fresh(commands);
     const collect =
       (internal: boolean) => async (batch: Command[], read: boolean) => {
-        if (!isolated && !read && (internal || batch.every(recordable))) {
+        if (
+          !isolated &&
+          !read &&
+          (internal || motion || batch.every(recordable))
+        ) {
           for (const c of batch) recorded.push(c);
           return;
         }
@@ -245,7 +265,13 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
     await direct(programs, collect(false));
     const evaluated = performance.now();
     let submitted = 0;
-    if (sequence && !isolated) {
+    const patch = isolated ? undefined : motion?.plan(recorded);
+    const needsFinish = isolated || patch === "validate" || patch === "isolate";
+    if (Array.isArray(patch)) {
+      reason = undefined;
+      submitted = patch.length;
+      await submit(patch);
+    } else if (sequence && !isolated) {
       const full = [...commands, ...recorded, ...finish];
       const next = await snapshot(full, sequence);
       const delta =
@@ -269,15 +295,30 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
       }
       previous = next;
       submitted = delta?.length ?? full.length;
+    } else {
+      // Construction may already have been flushed by a native read.
+      if (!isolated) {
+        reason = started ? "smart-lighting-validation" : "cold-start";
+        await fresh([...commands, ...recorded]);
+        isolated = patch === "isolate";
+      }
+      submitted = commands.length + recorded.length;
+      if (motion)
+        await direct([motion.observe], async (batch) => {
+          submitted += batch.length;
+          return send(batch);
+        });
     }
-
     if (sequence?.direction) await direct([sequence.direction], send);
+    // Never reapply scene.render.engine to a retained Cycles context.
+    if (needsFinish) {
+      await submit(finish);
+      submitted += finish.length;
+    }
     const rendering = performance.now();
     if (isolated) {
       if (process.env.ASD3D_TRACE)
         console.error("ASD3D fallback: isolated frame");
-      await submit(finish);
-      submitted = commands.length + finish.length;
       if (render) await send([render]);
     } else if (render) await send([{ ...render, persistent: true }]);
     return {
@@ -341,8 +382,6 @@ export async function nativeSession(
         if (!line.startsWith("ASD3D_REPLY ")) continue;
         const resolve = receiver;
         const value = JSON.parse(line.slice(12));
-        receiver = undefined;
-        rejectPending = undefined;
         resolve?.(value);
       }
     }
@@ -371,13 +410,29 @@ export async function nativeSession(
     if (receiver) throw Error("Concurrent engine requests");
     if (proc.exitCode !== null || proc.signalCode) throw failure();
     const start = performance.now();
-    const line = JSON.stringify(commands) + "\n";
+    // One JSON line per reply on protocol v3. Pipeline independent reads
+    // in a single write, keeping all preceding mutations in the first line.
+    const paths = commands.at(-1)?.properties as string[] | undefined;
+    const line = paths
+      ? paths
+          .map((get, i) =>
+            JSON.stringify(i ? [{ get }] : [...commands.slice(0, -1), { get }]),
+          )
+          .join("\n") + "\n"
+      : JSON.stringify(commands) + "\n";
+    const replies: unknown[] = [];
     return new Promise<unknown>((resolve, reject) => {
       const sent = performance.now();
       serialization += sent - start;
       receiver = (value) => {
+        if (paths) {
+          replies.push(value);
+          if (replies.length < paths.length) return;
+        }
+        receiver = undefined;
+        rejectPending = undefined;
         roundtrip += performance.now() - sent;
-        resolve(value);
+        resolve(paths ? replies : value);
       };
       rejectPending = reject;
       proc.stdin.write(line);

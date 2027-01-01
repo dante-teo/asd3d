@@ -4,6 +4,16 @@ import type { Program } from "./native.ts";
 import type { SceneSnapshot } from "./spatial.ts";
 import { objectPath } from "./rna.ts";
 
+// These settings require a second pass over the evaluated scene.
+export function needsCameraDirection(camera: Camera) {
+  return (
+    typeof camera.target === "string" ||
+    typeof camera.focus === "string" ||
+    !!camera.fit ||
+    !!camera.landmarks
+  );
+}
+
 export function aim(from: Vec, target: Vec = [0, 0, 0]): Vec {
   const eye = new Vector3(...from);
   const to = new Vector3(...target);

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Library } from "./project.ts";
 
@@ -15,9 +16,43 @@ export type Inputs = {
   code: string;
 };
 
+async function fileDigest(path: string) {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// Only share digests within one operation. Reject concurrent edits before
+// publishing, including a path replaced after an earlier shot was scanned.
+export function inputSnapshot(root: string) {
+  const files = new Map<string, { stamp: string; digest: string }>();
+  function stamp(path: string) {
+    const stat = statSync(join(root, path), { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(
+      "/",
+    );
+  }
+  return {
+    async digest(path: string) {
+      const cached = files.get(path);
+      if (cached) return cached.digest;
+      const before = stamp(path);
+      const digest = await fileDigest(join(root, path));
+      files.set(path, { stamp: before, digest });
+      return digest;
+    },
+    verify() {
+      for (const [path, entry] of files)
+        if (stamp(path) !== entry.stamp)
+          throw Error("Input changed during lighting scan: " + path);
+    },
+  };
+}
+
 export async function dependenciesFor(
   lib: Library,
   target: string,
+  snapshot?: ReturnType<typeof inputSnapshot>,
 ): Promise<Inputs> {
   const refs = [target, ...lib.closure(target)];
   const roots = refs.map((ref) => dirname(lib.get(ref).file) + "/");
@@ -32,10 +67,12 @@ export async function dependenciesFor(
       )
     )
       continue;
-    const hash = new Bun.CryptoHasher("sha256");
-    for await (const chunk of Bun.file(join(lib.root, path)).stream())
-      hash.update(chunk);
-    files.set(path, hash.digest("hex"));
+    files.set(
+      path,
+      await (snapshot
+        ? snapshot.digest(path)
+        : fileDigest(join(lib.root, path))),
+    );
   }
   const ordered = [...files];
   const assets = new Map<string, string>();

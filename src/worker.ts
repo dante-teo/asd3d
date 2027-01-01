@@ -1,4 +1,10 @@
-import { observations, measure, hideOutside, replaySmart } from "./smart.ts";
+import { smartSequence, motionLayout } from "./smartMotion.ts";
+import {
+  observations,
+  measure,
+  hideOutside,
+  validateSources,
+} from "./smart.ts";
 import { inputKey } from "./inputs.ts";
 import { objectPath } from "./rna.ts";
 import { monitors } from "./checks.ts";
@@ -332,17 +338,25 @@ async function renderFrames(context: Context) {
     analysis?.kind === "review" ? (job.shot.checks ?? []) : [],
   );
   const frames: unknown[] = [];
+  const lighting = job.lighting;
+  const region = analysis?.regionBake;
   const scan =
-    analysis?.kind === "lighting" && !analysis.regionBake
-      ? observations()
-      : undefined;
+    analysis?.kind === "lighting" && !region ? observations() : undefined;
   const count =
     analysis?.frames.length ?? preview?.tiles.length ?? job.end - job.start + 1;
   const persistent =
     (job.interactive || count > 1) &&
     !analysis &&
     !preview?.object &&
-    !job.lighting?.smart;
+    !lighting?.smart;
+  const smart = scan
+    ? smartSequence({ scan, shot: job.shot.id }, job.inputs)
+    : lighting?.smart
+      ? smartSequence({ lighting }, job.inputs)
+      : undefined;
+  const staticLighting = smart ? undefined : lighting;
+  const allowMotion =
+    smart && count > 1 && !preview && !job.simulation && !job.interactive;
   let bakedObjects: Atlas["objects"] | undefined;
 
   for (let index = 0; index < count; index++) {
@@ -359,7 +373,18 @@ async function renderFrames(context: Context) {
       samples: requested,
     });
     const evaluated = performance.now();
-    const key = log && inputKey([nodes, requested], job.inputs, [...reads]);
+    const layout = allowMotion ? motionLayout(nodes, requested) : undefined;
+    // Native receipts already depend on the full source/asset closure.
+    // Reuse the structural digest instead of walking every vertex again.
+    const key =
+      log &&
+      (layout?.programs.length && job.inputs
+        ? inputKey(
+            [layout.key, [...layout.poses], job.inputs.code],
+            job.inputs,
+            [...reads],
+          )
+        : inputKey([nodes, requested], job.inputs, [...reads]));
     const reused = log?.reuse(frame, path, key);
     if (reused) {
       timings.push({
@@ -389,32 +414,36 @@ async function renderFrames(context: Context) {
     );
     job.progress = { stage: "compile", frame };
     // Changed volume grids need unique absolute paths, even after a reset.
-    const frameDir = mkdtempSync(join(scratch, "frame-" + frame + "-"));
+    const frameDir = layout
+      ? scratch
+      : mkdtempSync(join(scratch, "frame-" + frame + "-"));
     const cache = job.simulation
       ? cachedFrame(job.simulation, nodes, ctx)
       : undefined;
-    const live =
-      job.lighting && !job.lighting.smart
-        ? lightingNodes(nodes, { baked: job.lighting.atlas, base }).nodes
-        : nodes;
-    const excludedNative =
-      analysis?.kind === "lighting" || job.lighting?.smart
-        ? new Set<string>()
-        : undefined;
-    const { commands, programs, bytes, parts, strands, sequence } =
-      await compile(live, ctx, camera, frameDir, {
+    const live = staticLighting
+      ? lightingNodes(nodes, { baked: staticLighting.atlas, base }).nodes
+      : nodes;
+    const excludedNative = smart || region ? new Set<string>() : undefined;
+    const file = join(frameDir, "scene.bin");
+    const build = () =>
+      compile(live, ctx, camera, frameDir, {
+        trackMotion: !!layout,
         persistent,
         textureFolder: scratch,
         excludedNative,
-        lighting: job.lighting?.smart ? undefined : job.lighting,
+        lighting: staticLighting,
         cache,
         device,
         cameraOptional: !!analysis,
         hairDensity: tile?.density,
       });
+    const { commands, programs, bytes, parts, strands, sequence, motion } =
+      smart
+        ? await smart(layout, nodes, frame, excludedNative, build)
+        : { ...(await build()), motion: undefined };
     if (tile?.density === 1 && !strands)
       throw Error("Hair comparison needs a non-empty strands node");
-    if (!sequence) await Bun.write(join(frameDir, "scene.bin"), bytes);
+    const binary = { file, bytes };
     job.progress = { stage: "native", frame };
     const session = (context.session ??= await nativeSession(
       renderer.executable,
@@ -422,9 +451,7 @@ async function renderFrames(context: Context) {
       { device, resources: renderer.resources },
       job.verbose,
     ));
-    const region = analysis?.regionBake;
-    const lighting = job.lighting;
-    if (lighting?.smart || analysis?.kind === "lighting") {
+    if (region) {
       programs.push(async (b) => {
         const { objects, scene } = await measure(
           b,
@@ -434,12 +461,8 @@ async function renderFrames(context: Context) {
           job.inputs,
           excludedNative,
         );
-        if (lighting?.smart) return replaySmart(lighting, objects, b);
-        if (!region) {
-          scan!.add(frame, job.shot.id, objects);
-          return;
-        }
-        hideOutside(b, scene, region.include);
+        validateSources(region.sources, objects);
+        hideOutside(b, scene, region.sources);
         b.set("scene.cycles", {
           samples: region.samples,
           use_denoising: false,
@@ -475,10 +498,13 @@ async function renderFrames(context: Context) {
       });
     }
     if (analysis) {
-      const actual = await session.frame({ commands }, programs);
+      const actual = await session.frame(
+        { commands, motion, binary },
+        programs,
+      );
       if (region && (actual?.engine !== "cycles" || actual.device !== device))
         throw Error("Unverified Cycles bake device");
-      rmSync(frameDir, { recursive: true, force: true });
+      if (!layout) rmSync(frameDir, { recursive: true, force: true });
       continue;
     }
     const isolate = preview?.object;
@@ -531,7 +557,7 @@ async function renderFrames(context: Context) {
     };
     const ready = performance.now();
     const actual = await session.frame(
-      { commands, finish, render, sequence },
+      { commands, finish, render, sequence, motion, binary },
       programs,
     );
     const rendered = performance.now();
@@ -567,11 +593,12 @@ async function renderFrames(context: Context) {
       incremental: {
         mode: actual.stats.mode,
         owner: actual.stats.owner,
-        reason: job.lighting?.smart
-          ? "smart-lighting-validation"
-          : preview?.object
-            ? "object-isolation"
-            : actual.stats.reason,
+        reason:
+          lighting?.smart && !motion
+            ? "smart-lighting-validation"
+            : preview?.object
+              ? "object-isolation"
+              : actual.stats.reason,
         submitted: actual.stats.submitted,
         total: actual.stats.total,
       },
@@ -583,8 +610,8 @@ async function renderFrames(context: Context) {
     // Shared textures live in the shot directory, outside this rotation.
     if (context.previousFrameDir)
       rmSync(context.previousFrameDir, { recursive: true, force: true });
-    context.previousFrameDir = frameDir;
-    rmSync(join(frameDir, "scene.bin"), { force: true });
+    context.previousFrameDir = layout ? undefined : frameDir;
+    if (!layout) rmSync(file, { force: true });
   }
 
   if (scan) return { summary: scan.summary() };
@@ -595,20 +622,17 @@ async function renderFrames(context: Context) {
     timings,
     hardware,
     simulation: job.simulation,
-    lightingPass: job.lighting?.atlas.pass,
-    lightmap: job.lighting
+    lightingPass: lighting?.atlas.pass,
+    lightmap: lighting
       ? lightmapPath(
-          join(
-            job.lighting.directory,
-            job.lighting.smart?.regions[0]?.directory ?? "",
-          ),
+          join(lighting.directory, lighting.smart?.regions[0]?.directory ?? ""),
         )
       : undefined,
-    lightmaps: job.lighting?.smart?.regions.map((r) =>
-      lightmapPath(join(job.lighting!.directory, r.directory)),
+    lightmaps: lighting?.smart?.regions.map((r) =>
+      lightmapPath(join(lighting.directory, r.directory)),
     ),
     diagnostics:
-      job.lighting?.atlas.pass === "indirect" && engine === "cycles"
+      lighting?.atlas.pass === "indirect" && engine === "cycles"
         ? [
             {
               code: "double-lighting",

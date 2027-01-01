@@ -540,6 +540,44 @@ function record(value: unknown, name: string) {
     throw new Error(name + ": expected a named object map");
 }
 
+// Validate the large numeric arrays without making a Zod copy of every
+// vertex and face. On malformed input use the ordinary schema for diagnostics.
+const meshFields = kinds.mesh.omit({
+  mesh: true,
+  faces: true,
+  edges: true,
+  uv: true,
+  cornerUV: true,
+});
+// Width zero denotes polygon faces, which need at least three indices.
+function numericRows(rows: unknown, width: number, indices = false) {
+  if (!Array.isArray(rows)) return false;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!Array.isArray(row)) return false;
+    if (width ? row.length !== width : row.length < 3) return false;
+    for (let j = 0; j < row.length; j++) {
+      const v = row[j];
+      if (indices ? !Number.isSafeInteger(v) || v < 0 : !Number.isFinite(v))
+        return false;
+    }
+  }
+  return true;
+}
+function validateMesh(node: Extract<Node, { mesh: unknown }>) {
+  const { mesh, faces, edges, uv, cornerUV, ...rest } = node;
+  if (
+    !numericRows(mesh, 3) ||
+    !mesh.length ||
+    (faces !== undefined && !numericRows(faces, 0, true)) ||
+    (edges !== undefined && !numericRows(edges, 2, true)) ||
+    (uv !== undefined && !numericRows(uv, 2)) ||
+    (cornerUV !== undefined && !numericRows(cornerUV, 2))
+  )
+    return kinds.mesh.safeParse(node);
+  return meshFields.safeParse(rest);
+}
+
 export function validateNodes(nodes: Nodes, path = "scene") {
   record(nodes, path);
   for (const [name, node] of Object.entries(nodes)) {
@@ -554,7 +592,10 @@ export function validateNodes(nodes: Nodes, path = "scene") {
           ": unknown node or patch target. Expected " +
           kindKeys.join(", "),
       );
-    const parsed = kinds[kind].safeParse(node);
+    const parsed =
+      kind === "mesh" && "mesh" in node
+        ? validateMesh(node)
+        : kinds[kind].safeParse(node);
     if (!parsed.success)
       throw new Error(label + ": " + z.prettifyError(parsed.error));
     if ("instances" in node) {

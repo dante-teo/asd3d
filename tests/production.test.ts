@@ -707,3 +707,207 @@ integration(
   },
   40000,
 );
+
+integration(
+  "smart sequences retain live motion and recheck changed receivers before rendering",
+  () => {
+    const source = `
+      import {scene} from "../../asd3d.ts"
+      const vertices=[[0,0,0],[1,0,0],[0,1,0]]
+      export default scene(({frame,baked})=>{
+        vertices[1][0]=1
+        return {
+          main:{camera:[frame*.1,-5,2]},
+          stage:{group:{tile:{mesh:vertices,faces:[[0,1,2]]}},at:[0,0,0]},
+          actor:{box:.4,at:[frame===4?1:0,0,.3]},
+          lamp:{light:[1,-3,3],power:200}
+        }
+      })`;
+    fixture(source, (root) => {
+      const args = [
+        "bake",
+        root,
+        "--scene",
+        "studio",
+        "--size",
+        "32",
+        "--samples",
+        "1",
+      ];
+      const first = cli(...args, "--smart");
+      expect(first.objects.find((o: any) => o.name === "actor")).toMatchObject({
+        changedAt: 4,
+        eligible: false,
+      });
+      expect(cli(...args, "--smart").regions[0].action).toBe("reuse");
+      const play = ["render", root, "--shot", "turn", "--baked", "--sequence"];
+      const result = cli(...play)[0];
+      expect(result.timings.map((t: any) => t.incremental.mode)).toEqual([
+        "rebuild",
+        "incremental",
+        "incremental",
+      ]);
+      expect(new Set(result.timings.map((t: any) => t.sha256)).size).toBe(3);
+      const script = join(root, "scenes/studio/setup.ts");
+      for (const changed of [
+        source.replace("at:[0,0,0]", "at:[baked && frame===4?1:0,0,0]"),
+        source.replace(
+          "vertices[1][0]=1",
+          "vertices[1][0]=baked && frame===4?2:1",
+        ),
+        source.replace("power:200", "power:baked && frame===4?400:200"),
+      ]) {
+        writeFileSync(script, changed);
+        expect(() => cli(...play)).toThrow("Stale lighting bake");
+      }
+      writeFileSync(script, source.replace("power:200", "power:300"));
+      expect(cli(...args, "--dry-run").regions[0].action).toBe("bake");
+    });
+  },
+  60000,
+);
+
+integration(
+  "native shader writes and reads invalidate a retained lighting scene",
+  () => {
+    fixture(
+      `
+    import {scene,ref} from "../../asd3d.ts"
+    const seen=new Set()
+    export default scene(({frame,baked})=>({
+      main:{camera:[0,-5,2]},
+      tile:{box:1},
+      shader:{native:async b=>{
+        if(seen.has(frame)) throw Error("repeated callback")
+        seen.add(frame)
+        const path='data.objects["tile"]'
+        if(baked && frame===7) b.update()
+        if(baked && frame===5 && await b.get(path+".name")!=="tile") throw Error("missing original")
+        b.call("data.materials.new",{name:"coating"},"surface")
+        b.set("surface",{use_nodes:true})
+        b.set(path,{active_material:ref("surface")})
+        b.set('surface.node_tree.nodes["Principled BSDF"].inputs["Roughness"]',{default_value:baked && frame===4?.8:.2})
+      }}
+    }))`,
+      (root) => {
+        cli(
+          "bake",
+          root,
+          "--scene",
+          "studio",
+          "--smart",
+          "--samples",
+          "1",
+          "--size",
+          "32",
+        );
+        expect(() =>
+          cli("render", root, "--shot", "turn", "--sequence", "--baked"),
+        ).toThrow("Stale lighting bake at tile");
+        const file = join(root, "scenes/studio/setup.ts");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace("baked && frame===4?.8:.2", ".2"),
+        );
+        const shot = join(root, "shots/turn/shot.json");
+        writeFileSync(
+          shot,
+          JSON.stringify({ ...JSON.parse(readFileSync(shot, "utf8")), end: 7 }),
+        );
+        const clip = cli(
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--sequence",
+          "--baked",
+        )[0];
+        expect(clip.timings[1].incremental.mode).toBe("incremental");
+        expect(clip.timings[2].incremental.reason).toBe("native-read");
+        expect(clip.timings.map((t: any) => t.incremental.mode)).toEqual([
+          "rebuild",
+          "incremental",
+          "isolated",
+          "rebuild",
+          "isolated",
+        ]);
+      },
+    );
+  },
+  30000,
+);
+
+integration(
+  "shader references cannot bypass native pose overrides during smart playback",
+  () => {
+    fixture(
+      `
+    import {scene,ref} from "../../asd3d.ts"
+    export default scene(({frame})=>({
+      main:{camera:[0,-5,2]},
+      floor:{plane:6,at:[0,0,-1]},
+      actor:{box:1,at:[frame-3,0,0],bake:false},
+      shader:{native:b=>{
+        b.call("data.materials.new",{name:"coating"},"surface")
+        b.set("surface",{use_nodes:true})
+        b.call("surface.node_tree.nodes.new",{type:"ShaderNodeTexCoord"},"coords")
+        b.set("coords",{object:ref('data.objects["actor"]')})
+        b.set("coords",{"object.location":[0,0,0]})
+      }}
+    }))`,
+      (root) => {
+        cli(
+          "bake",
+          root,
+          "--scene",
+          "studio",
+          "--smart",
+          "--samples",
+          "1",
+          "--size",
+          "32",
+        );
+        const play = [
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--sequence",
+          "--baked",
+        ];
+        const file = join(root, "scenes/studio/setup.ts");
+        const source = readFileSync(file, "utf8");
+        const [still] = cli(
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--frame",
+          "4",
+          "--baked",
+        );
+        const expected = PNG.sync.read(readFileSync(still.path)).data;
+        for (const write of [
+          '"coords",{"object.location"',
+          '"coords.object",{location',
+        ]) {
+          writeFileSync(
+            file,
+            source.replace('"coords",{"object.location"', write),
+          );
+          const clip = cli(...play)[0];
+          const actual = PNG.sync.read(
+            readFileSync(join(clip.path, "0000004.png")),
+          ).data;
+          expect(actual.equals(expected)).toBeTrue();
+          expect(clip.timings.map((t: any) => t.incremental.mode)).toEqual([
+            "isolated",
+            "isolated",
+            "isolated",
+          ]);
+        }
+      },
+    );
+  },
+  30000,
+);

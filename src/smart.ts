@@ -1,6 +1,5 @@
-import type { Nodes, Node } from "../runtime/asd3d.ts";
+import type { Nodes, Node, Spatial } from "../runtime/asd3d.ts";
 import type { Session, Command } from "./native.ts";
-import type { SceneSnapshot } from "./spatial.ts";
 import { namedItem, objectPath } from "./rna.ts";
 import { inputKey, type Inputs } from "./inputs.ts";
 import { restoreLighting, type LightCache } from "./lighting.ts";
@@ -26,27 +25,42 @@ async function shader(b: Session, path: string) {
   if (!(await b.get(path + ".node_tree"))) return values;
   const nodes = path + ".node_tree.nodes";
   const names = await b.get<string[]>(nodes);
-  for (const [i, name] of names.entries()) {
-    const node = nodes + "[" + i + "]";
-    const type = await b.get(node + ".bl_idname");
-    values.push(name, type);
+  const paths = names.map((_, i) => nodes + "[" + i + "]");
+  const fields = await b.properties(
+    paths.flatMap((n) => [n + ".bl_idname", n + ".inputs", n + ".outputs"]),
+  );
+  const slots = paths.map((node, i) =>
+    ["inputs", "outputs"].flatMap((side, j) =>
+      (fields[3 * i + 1 + j] as string[]).map(
+        (_, k) => node + "." + side + "[" + k + "]",
+      ),
+    ),
+  );
+  const types = await b.properties(slots.flat().map((slot) => slot + ".type"));
+  const reads: string[] = [];
+  let cursor = 0;
+  for (const [i, node] of paths.entries()) {
+    const type = fields[3 * i];
+    values.push(names[i], type);
     if (
       (type === "ShaderNodeTexImage" || type === "ShaderNodeTexEnvironment") &&
       (await b.get(node + ".image"))
     )
       values.push(await b.get(node + ".image.filepath"));
-    for (const side of ["inputs", "outputs"]) {
-      const sockets = node + "." + side;
-      const slots = await b.get<string[]>(sockets);
-      for (let j = 0; j < slots.length; j++) {
-        const slot = sockets + "[" + j + "]";
-        const kind = await b.get<string>(slot + ".type");
-        if (["VALUE", "RGBA", "VECTOR", "INT", "BOOLEAN"].includes(kind))
-          values.push(await b.get(slot + ".default_value"));
+    for (const slot of slots[i]!) {
+      if (
+        ["VALUE", "RGBA", "VECTOR", "INT", "BOOLEAN"].includes(
+          types[cursor++] as string,
+        )
+      ) {
+        reads.push(slot + ".default_value");
+        values.push(undefined);
       }
     }
   }
-  return values;
+  const defaults = await b.properties(reads);
+  let index = 0;
+  return values.map((v) => (v === undefined ? defaults[index++] : v));
 }
 
 export async function measure(
@@ -84,39 +98,46 @@ export async function measure(
       frame: Math.floor(frame),
       subframe: frame % 1,
     });
-  const scene = await b.spatial();
+  const scene = await b.lightingSnapshot();
   const materials = new Map<string, unknown>();
   const objects: Sample[] = [];
-  const seen = new Set<string>();
-  for (const item of scene.evaluated()) {
+  const seen = new Map<string, Sample>();
+  for (const item of scene.objects) {
     const { name, kind, parent, geometry } = item;
+    const duplicate = seen.get(name);
+    if (duplicate) {
+      duplicate.exclude = "instanced geometry";
+      continue;
+    }
     const def = definitions.get(name);
     const node = def?.node;
     const dependencies: string[] = parent ? [parent] : [];
-    JSON.stringify(node, (_, v) => {
-      if (typeof v?.ref === "string") {
-        const target = /^data\.objects\[("(?:\\.|[^"\\])*")\]/.exec(v.ref)?.[1];
-        if (target) dependencies.push(JSON.parse(target));
-      }
-      return v;
-    });
+    const serialized = JSON.stringify(node);
+    if (serialized?.includes('"ref":'))
+      JSON.stringify(node, (_, v) => {
+        if (typeof v?.ref === "string") {
+          const target = /^data\.objects\[("(?:\\.|[^"\\])*")\]/.exec(
+            v.ref,
+          )?.[1];
+          if (target) dependencies.push(JSON.parse(target));
+        }
+        return v;
+      });
     if (callbacks.length) {
       for (const mat of item.materials)
         if (!materials.has(mat))
           materials.set(mat, await shader(b, namedItem("data.materials", mat)));
     }
+    const shaders = item.materials.map((m) => materials.get(m));
     const material = inputKey(
-      [
-        node && "material" in node ? node.material : undefined,
-        item.materials.map((m) => materials.get(m)),
-      ],
+      [node && "material" in node ? node.material : undefined, shaders],
       inputs,
     );
     const light =
       kind === "light" && callbacks.length
-        ? await Promise.all(
-            ["energy", "color", "type"].map((field) =>
-              b.get(objectPath(name) + ".data." + field),
+        ? await b.properties(
+            ["energy", "color", "type"].map(
+              (field) => objectPath(name) + ".data." + field,
             ),
           )
         : undefined;
@@ -133,12 +154,7 @@ export async function measure(
             : !["mesh", "light", "empty", "camera"].includes(kind)
               ? "unsupported geometry"
               : undefined;
-    if (seen.has(name)) {
-      objects.find((o) => o.name === name)!.exclude = "instanced geometry";
-      continue;
-    }
-    seen.add(name);
-    objects.push({
+    const sample: Sample = {
       name,
       kind,
       parent,
@@ -149,7 +165,7 @@ export async function measure(
       double:
         item.materials.some((m) => m.startsWith("Baked lighting")) ||
         /"Bake texture"|"Indirect light"|lighting\.exr/.test(
-          JSON.stringify([node, item.materials.map((m) => materials.get(m))]),
+          (serialized ?? "") + JSON.stringify(shaders),
         ),
       key: inputKey(
         [
@@ -162,7 +178,9 @@ export async function measure(
         ],
         inputs,
       ),
-    });
+    };
+    objects.push(sample);
+    seen.set(name, sample);
   }
   const world = [...definitions].find(([, d]) => "world" in d.node);
   const sky =
@@ -191,18 +209,27 @@ type Observation = Sample & {
 // summaries with the same comparison, without retaining a frame history.
 export function observations() {
   const rows = new Map<string, Observation>();
-  function add(frame: number, shot: string, samples: (Sample | Observation)[]) {
-    for (const sample of samples) {
-      const next: Observation = { count: 1, reason: sample.exclude, ...sample };
+  function add(
+    frame: number,
+    shot: string,
+    samples: (Sample & Partial<Observation>)[],
+    moved?: (item: Sample) => boolean,
+  ) {
+    for (const next of samples) {
       const old = rows.get(next.name);
       if (!old) {
-        rows.set(next.name, next);
+        rows.set(next.name, { count: 1, reason: next.exclude, ...next });
         continue;
       }
-      old.count += next.count;
+      old.count += next.count ?? 1;
       old.double ||= next.double;
       if (old.reason) continue;
-      if (next.exclude || old.key !== next.key || old.kind !== next.kind) {
+      if (
+        next.exclude ||
+        old.key !== next.key ||
+        old.kind !== next.kind ||
+        moved?.(next)
+      ) {
         old.reason =
           next.exclude ??
           (old.material !== next.material
@@ -302,22 +329,30 @@ export function regions(
   });
 }
 
-export function replaySmart(cache: LightCache, objects: Sample[], b: Session) {
-  const { smart, directory, atlas } = cache;
+export function validateSources(
+  sources: Record<string, string>,
+  objects: Sample[],
+) {
   const current = new Map(objects.map((o) => [o.name, o]));
-  for (const [name, key] of Object.entries(atlas.sources)) {
+  for (const [name, key] of Object.entries(sources)) {
     const source = current.get(name);
     if (!source || source.exclude || source.key !== key)
       throw Error(
         "Stale lighting bake at " + name + ". Run bake --scene with --smart.",
       );
   }
+}
+
+export function replaySmart(cache: LightCache, objects: Sample[], b: Session) {
+  const { smart, directory, atlas } = cache;
+  validateSources(atlas.sources, objects);
+  const dynamic = new Set(smart!.dynamic);
   for (const ob of objects)
     if (
       ["mesh", "world", "light"].includes(ob.kind) &&
       !ob.exclude &&
       !Object.hasOwn(atlas.sources, ob.name) &&
-      !smart!.dynamic.includes(ob.name)
+      !dynamic.has(ob.name)
     )
       throw Error(
         "Missing bake coverage at " +
@@ -347,12 +382,14 @@ export function replaySmart(cache: LightCache, objects: Sample[], b: Session) {
 
 export function hideOutside(
   b: Session,
-  scene: SceneSnapshot,
-  include: string[],
+  scene: Pick<Spatial, "objects">,
+  sources: Record<string, string>,
 ) {
-  const keep = new Set(include);
   for (const item of scene.objects)
-    if (!keep.has(item.name) && !["camera", "empty"].includes(item.kind))
+    if (
+      !Object.hasOwn(sources, item.name) &&
+      !["camera", "empty"].includes(item.kind)
+    )
       b.set(objectPath(item.name), { hide_render: true });
   b.update();
 }

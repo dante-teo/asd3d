@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { Matrix4 } from "three";
-import { SceneSnapshot, type Snapshot } from "../src/spatial.ts";
+import {
+  lightingSnapshot,
+  SceneSnapshot,
+  type Snapshot,
+} from "../src/spatial.ts";
 import { fitLandmarks } from "../src/cameras.ts";
 import {
   cameraPath,
@@ -10,7 +14,7 @@ import {
   type Pair,
 } from "../runtime/asd3d.ts";
 
-export function fixture(
+function snapshotData(
   x = 0,
   ortho = false,
   card = new Matrix4().makeTranslation(x, 0, 0),
@@ -69,8 +73,26 @@ export function fixture(
       },
     ],
   };
+  return { data, geometry };
+}
+
+export function fixture(...args: Parameters<typeof snapshotData>) {
+  const { data, geometry } = snapshotData(...args);
   return new SceneSnapshot(data, geometry);
 }
+
+test("lighting hashes match full spatial evaluation with shared buffers and offsets", () => {
+  const { data, geometry } = snapshotData();
+  const bytes = Buffer.concat([Buffer.alloc(16), geometry]);
+  for (const item of data.objects)
+    if (item.offset !== undefined) item.offset += 16;
+  const original = new SceneSnapshot(data, bytes).evaluated();
+  expect(lightingSnapshot(data, bytes).objects).toEqual(original);
+  expect(original[1]!.geometry).not.toBe(original[2]!.geometry);
+  expect(() => lightingSnapshot(data, bytes.subarray(0, -1))).toThrow(
+    "Incomplete lighting geometry",
+  );
+});
 
 test("evaluated shared geometry supports exact projection, picking, visibility and distance", () => {
   for (const ortho of [false, true]) {

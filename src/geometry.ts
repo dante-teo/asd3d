@@ -32,6 +32,7 @@ import {
   type Node,
   type Nodes,
   type Vec,
+  type Transform,
 } from "../runtime/asd3d.ts";
 import { fluidLibrary } from "./fluids.ts";
 import { objectPath } from "./rna.ts";
@@ -40,7 +41,7 @@ import { addBounce, restoreLighting, type LightCache } from "./lighting.ts";
 import { imageMaterial, imagePlane, svgGeometry } from "./artwork.ts";
 import { ink } from "./finish.ts";
 import { rigProgram } from "./rig.ts";
-import { aim, directCameras } from "./cameras.ts";
+import { aim, directCameras, needsCameraDirection } from "./cameras.ts";
 import { modelLibrary } from "./models.ts";
 
 const rad = Math.PI / 180;
@@ -51,6 +52,29 @@ const pair = (s: number | [number, number]): [number, number] =>
   typeof s === "number" ? [s, s] : s;
 const triple = (s: number | Vec): Vec =>
   typeof s === "number" ? [s, s, s] : s;
+
+function cameraTarget(n: Camera): Vec {
+  return typeof n.target === "string"
+    ? [n.camera[0], n.camera[1] + 1, n.camera[2]]
+    : (n.target ?? [0, 0, 0]);
+}
+
+export function frameTime(frame: number) {
+  return { frame_current: Math.floor(frame), frame_subframe: frame % 1 };
+}
+
+export function poseFields(n: Transform | Camera): Fields {
+  if ("camera" in n)
+    return {
+      location: n.camera,
+      rotation_euler: aim(n.camera, cameraTarget(n)),
+    };
+  return {
+    location: n.at ?? [0, 0, 0],
+    rotation_euler: (n.rotate ?? [0, 0, 0]).map((x) => x * rad),
+    scale: triple(n.scale ?? 1),
+  };
+}
 
 function geometry(n: Node, ctx: Frame): BufferGeometry {
   if ("svg" in n) return svgGeometry(ctx.asset(n.svg), n);
@@ -131,9 +155,13 @@ export function compiler() {
       cameraOptional?: boolean;
       hairDensity?: number;
       persistent?: boolean;
+      trackMotion?: boolean;
       textureFolder?: string;
     } = {},
   ) => {
+    const slots = options.trackMotion
+      ? new Map<number, string | null>()
+      : undefined;
     const commands: Command[] = [
       {
         set: "scene.render",
@@ -143,13 +171,16 @@ export function compiler() {
           compositor_denoise_device: "CPU",
         },
       },
+    ];
+    // A null owner marks the scene clock. Pose entries carry the authoring ID.
+    slots?.set(commands.length, null);
+    commands.push(
       {
         set: "scene",
         args: {
           frame_end: ctx.end,
           frame_start: ctx.start,
-          frame_current: Math.floor(ctx.frame),
-          frame_subframe: ctx.frame % 1,
+          ...frameTime(ctx.frame),
         },
       },
       sampleCommand(ctx.engine, ctx.samples),
@@ -165,7 +196,7 @@ export function compiler() {
           ]
         : []),
       { set: "scene.view_settings", args: { view_transform: "Standard" } },
-    ];
+    );
     const programs: Program[] = [];
     const bounce = options.lighting
       ? restoreLighting(options.lighting, commands)
@@ -198,6 +229,10 @@ export function compiler() {
     }
     const meshFile = join(folder, "scene.bin");
     const set = (set: string, args: Fields) => commands.push({ set, args });
+    function setPose(name: string, ob: string, node: Camera | Transform) {
+      slots?.set(commands.length, name);
+      set(ob, poseFields(node));
+    }
     function call(call: string, args: Fields, as = alias()) {
       commands.push({ call, args, as });
       return as;
@@ -593,22 +628,9 @@ export function compiler() {
         if ("camera" in n) {
           const data = call("data.cameras.new", { name });
           ob = object(name, data);
-          const target: Vec =
-            typeof n.target === "string"
-              ? [n.camera[0], n.camera[1] + 1, n.camera[2]]
-              : (n.target ?? [0, 0, 0]);
-          if (
-            typeof n.target === "string" ||
-            typeof n.focus === "string" ||
-            n.fit ||
-            n.landmarks
-          )
-            directed.set(name, n);
+          if (needsCameraDirection(n)) directed.set(name, n);
           const projection = commands.length;
-          set(ob, {
-            location: n.camera,
-            rotation_euler: aim(n.camera, target),
-          });
+          setPose(name, ob, n);
           set(
             data,
             n.ortho
@@ -629,7 +651,7 @@ export function compiler() {
               focus_distance:
                 typeof n.focus === "number"
                   ? n.focus
-                  : vector(n.camera).distanceTo(vector(target)),
+                  : vector(n.camera).distanceTo(vector(cameraTarget(n))),
               aperture_fstop:
                 0.006 / (Math.tan(((n.fov ?? 40) * rad) / 2) * n.aperture),
             });
@@ -894,11 +916,7 @@ export function compiler() {
                 : mesh(name, geometry(n, ctx), material(n.material));
             defer(() => dynamics(ob, n));
           }
-          set(ob, {
-            location: n.at ?? [0, 0, 0],
-            rotation_euler: (n.rotate ?? [0, 0, 0]).map((x) => x * rad),
-            scale: triple(n.scale ?? 1),
-          });
+          setPose(name, ob, n);
         }
         if (parent) set(ob, { parent: ref(parent) });
       }
@@ -953,6 +971,7 @@ export function compiler() {
     return {
       commands,
       programs,
+      slots,
       bytes,
       sequence: options.persistent
         ? { rig, direction, owners, directedFields, file: meshFile, bytes }

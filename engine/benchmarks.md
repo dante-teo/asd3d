@@ -1,5 +1,60 @@
 # Native build and render measurements
 
+## Smart lighting sequences
+
+Compared source CLI revision `52772a0` with the optimized worker on the same Apple M1 Max and staged Blender 5.3.1 executable. Times are elapsed seconds for whole CLI invocations, including worker startup. A cold bake uses an empty output folder. A warm bake repeats the command in that folder and verifies the existing files. A sequence run renders all frames to fresh PNGs with no resume hits. Single-run timings vary with machine load.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Anna, original trip, 231-frame dry run | 58.13 | 5.10 |
+| Trip with floor, cold / warm bake | 50.45 / 51.04 | 5.13 / 4.65 |
+| Trip with floor, 231 frames, Cycles CPU | 66.27 | 8.39 |
+| Four Signs, office, 596-object dry run | 3.94 | 2.71 |
+| Gallery, hall, cold / warm bake | 5.42 / 3.00 | 2.40 / 1.19 |
+| Gallery, close, 48 frames, Cycles CPU | 5.11 | 1.88 |
+| Gallery, close, 48 frames, EEVEE Metal | 21.97 | 18.23 |
+| Studio, table, cold / warm bake | 6.02 / 3.20 | 3.67 / 1.55 |
+| Studio, orbit, 48 frames, Cycles CPU | 7.51 | 1.62 |
+
+The original production trip had no eligible receiver. Its dry-run JSON and the office report matched byte for byte. To test actual playback with trip's native materials, mesh arrivals and transforms, a temporary project copy added a single 12-unit plane at Z = −5 with material `#56789a`. The original production files stayed unchanged. The production packages are local inputs outside the repository.
+
+The production copy timings come from consecutive baseline and optimized runs. Across all 231 frames, worker evaluation fell from 5.97 to 1.35 seconds, compilation and receipt processing from 5.45 to 1.24 seconds, native preparation from 47.15 to 2.40 seconds and rendering from 6.77 to 2.65 seconds. Stage times exclude CLI startup. Native round-trip time overlaps these stages.
+
+All bakes used Cycles CPU at 256 × 256 with four samples for Gallery and Studio and two for trip. The Cycles sequence checks used two samples at 25% scale for Gallery and Studio and one at 10% for trip. The Metal run used the original Gallery cache and authored 960 × 540 output at 16 samples. This tests full timelines at fixed settings. It does not measure final-quality production bake throughput.
+
+At Gallery's authored output settings the EEVEE render itself accounts for 15.52 of 18.23 seconds.
+
+### Correctness after the shader reference fix
+
+The timings above come from the initial optimization run. After the sequence cache refactor and shader reference fix, we repeated the output comparisons against `52772a0` at the same settings. All eight manifests passed verification. All 375 frame pairs matched exactly after decoding to RGBA.
+
+| Sequence | Matching frames | Frames reusing the native scene |
+| --- | ---: | ---: |
+| Gallery close, Cycles CPU | 48/48 | 47/48 |
+| Gallery close, EEVEE Metal | 48/48 | 47/48 |
+| Studio orbit, Cycles CPU | 48/48 | 47/48 |
+| Trip with floor, Cycles CPU | 231/231 | 221/231 |
+
+The cold bakes reproduced the original object reports, region keys and digests. The EXR and mesh files matched byte for byte across all five regions. Repeating the bakes reused all five regions.
+
+The [native regression test](../tests/production.test.ts) covers a case the production comparisons miss. A Texture Coordinate node references a moving actor and a callback overrides the actor's location through that reference. Before the fix, the next pose update could overwrite the callback's result. The test checks both ways of spelling the [native write](../docs/project.md#diagnose-scene-reuse-during-playback) and compares frame 4 of each sequence with a separately rendered still.
+
+```sh
+ASD3D_INTEGRATION=1 bun test tests/production.test.ts -t 'smart sequences|native shader|shader references'
+```
+
+### Reproduce with the bundled sets
+
+Set `OUT` to separate empty output directories for each CLI version. Repeat each bake to measure warm reuse. For EEVEE, use the same Gallery bake directory in both runs.
+
+```sh
+./asd3d bake examples/Gallery.asd3d --scene hall --smart --size 256 --samples 4 --device cpu --out "$OUT/gallery"
+./asd3d render examples/Gallery.asd3d --shot close --baked --bakes "$OUT/gallery" --engine cycles --device cpu --scale 25 --samples 2 --sequence --out "$OUT/close" --json
+./asd3d render examples/Gallery.asd3d --shot close --baked --bakes "$OUT/gallery" --engine eevee --device metal --sequence --out "$OUT/metal" --json
+./asd3d bake examples/Studio.asd3d --scene table --smart --size 256 --samples 4 --device cpu --out "$OUT/studio"
+./asd3d render examples/Studio.asd3d --shot orbit --baked --bakes "$OUT/studio" --engine cycles --device cpu --scale 25 --samples 2 --sequence --out "$OUT/orbit" --json
+```
+
 ## Verification after the mode-switch fix
 
 The rebuilt executable measured **141,511,304 bytes** and contained 256,517 defined symbols. The audit passed with 3,828 Ninja actions, 2,391 compiled objects and 19 staged libraries. The source CLI, bundle and standalone executable reported the same engine digest.

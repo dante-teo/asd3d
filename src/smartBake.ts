@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { engine } from "./engine.ts";
 import { plan, runJob, selectDevice, type Options } from "./jobs.ts";
-import { dependenciesFor, fingerprint } from "./inputs.ts";
+import { dependenciesFor, fingerprint, inputSnapshot } from "./inputs.ts";
 import { lightmapPath } from "./cache.ts";
 import type { Library } from "./project.ts";
 import type { Region } from "./lighting.ts";
@@ -41,13 +41,17 @@ export async function smartBake(
   try {
     const scan = observations();
     let count = 0;
+    let firstInputs;
+    const files = inputSnapshot(lib.root);
     const samples = opts.samples ?? lib.project.defaults?.samples ?? 32;
     for (const job of jobs) {
       const frames = timeline(job.shot);
       const inputs = await dependenciesFor(
         lib,
         sceneOnly ? scene.ref : "shot:" + job.shot.id,
+        files,
       );
+      firstInputs ??= inputs;
       const result = await runJob(
         { ...job, inputs, analysis: { kind: "lighting", frames } },
         scratch,
@@ -126,6 +130,7 @@ export async function smartBake(
     )
       throw Error(diagnostics.map((d) => d.message).join(" "));
     const job = jobs[0]!;
+    const byRegion = new Map(old?.smart?.regions.map((r) => [r.id, r]));
     for (const { id: region, targets, include, inputs } of planRegions) {
       const key = fingerprint([
         renderer.digest,
@@ -135,7 +140,7 @@ export async function smartBake(
         targets,
         inputs,
       ]);
-      const cached = old?.smart?.regions.find((r) => r.id === region);
+      const cached = byRegion.get(region);
       const reusable =
         cached &&
         cached.key === key &&
@@ -166,10 +171,16 @@ export async function smartBake(
       const result = await runJob(
         {
           ...job,
+          inputs: firstInputs,
           analysis: {
             kind: "lighting",
             frames: [job.start],
-            regionBake: { targets, include, size, samples },
+            regionBake: {
+              targets,
+              size,
+              samples,
+              sources: Object.fromEntries(inputs),
+            },
           },
         },
         work,
@@ -186,6 +197,7 @@ export async function smartBake(
       if (!digest) throw Error("Incomplete bake for " + region);
       next.push({ ...entry, digest });
     }
+    files.verify();
     if (!dryRun) {
       index.publish({
         version: 1,

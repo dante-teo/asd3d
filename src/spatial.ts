@@ -272,6 +272,12 @@ export class View {
   }
 }
 
+function geometryHash(item: Item) {
+  return new Bun.CryptoHasher("sha256").update(
+    JSON.stringify([item.matrix, item.bounds, item.parent]),
+  );
+}
+
 export class SceneSnapshot implements Spatial {
   readonly width: number;
   readonly height: number;
@@ -337,9 +343,7 @@ export class SceneSnapshot implements Spatial {
   // buffer offsets or object creation order.
   evaluated() {
     return this.parts.map(({ item, mesh }) => {
-      const hash = new Bun.CryptoHasher("sha256").update(
-        JSON.stringify([item.matrix, item.bounds, item.parent]),
-      );
+      const hash = geometryHash(item);
       if (mesh) {
         hash.update(mesh.getAttribute("position").array);
         hash.update(mesh.index!.array);
@@ -535,4 +539,20 @@ export class SceneSnapshot implements Spatial {
     for (const key of Object.keys(blockedBy)) blockedBy[key]! /= samples;
     return { visible: samples ? visible / samples : 0, samples, blockedBy };
   }
+}
+
+// Smart lighting needs only the native item metadata and a content signature.
+// Hash the contiguous float32 positions and uint32 triangles directly, without
+// allocating Three meshes, computing bounds, or indexing parent groups.
+export function lightingSnapshot(data: Snapshot, bytes: Buffer) {
+  const objects = data.objects.map((item) => {
+    const hash = geometryHash(item);
+    if (item.offset !== undefined) {
+      const end = item.offset + 12 * (item.vertices! + item.triangles!);
+      if (end > bytes.length) throw Error("Incomplete lighting geometry");
+      hash.update(bytes.subarray(item.offset, end));
+    }
+    return { ...item, geometry: hash.digest("hex") };
+  });
+  return { objects };
 }

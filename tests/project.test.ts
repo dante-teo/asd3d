@@ -830,3 +830,44 @@ test("failed library refresh restores the locked revision and its consumers", as
   expect(restored.libraries[0]?.revision).toBe(pin.revision);
   expect(restored.closure("shot:extra")).toContain("scene:shared");
 });
+
+test("smart scans reject inputs replaced during a multi-shot operation", async () => {
+  const { inputSnapshot, dependenciesFor } = await import("../src/inputs.ts");
+  const lib = loadProject(root);
+  const shared = inputSnapshot(root);
+  const first = await dependenciesFor(lib, "shot:turn", shared);
+  expect(first).toEqual(await dependenciesFor(lib, "shot:turn"));
+  shared.verify();
+  const file = join(root, "scenes/studio/setup.ts");
+  renameSync(file, file + ".old");
+  writeFileSync(file, "export default {}");
+  expect(() => shared.verify()).toThrow("Input changed during lighting scan");
+});
+
+test("mesh validation rejects malformed numeric rows and unsafe indices", async () => {
+  const { validateNodes } = await import("../src/nodes.ts");
+  const mesh = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+  ];
+  for (const invalid of [
+    { mesh: [] },
+    { mesh: [[0, 0, NaN]] },
+    { mesh: [[1, 2]] },
+    { mesh, faces: [[0, 1, 2.1]] },
+    { mesh, faces: [[0, 1, 1]] },
+    { mesh, edges: [[1, -1]] },
+    { mesh, edges: [[0, 1, 2]] },
+    {
+      mesh,
+      uv: [
+        [0, 0],
+        [0, 1],
+        [Infinity, 0],
+      ],
+    },
+    { mesh, faces: [[0, 1, 2]], cornerUV: [[0, 1], [0, 1], [0]] },
+  ])
+    expect(() => validateNodes({ invalid } as unknown as Nodes)).toThrow();
+});

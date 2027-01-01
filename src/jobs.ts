@@ -107,8 +107,8 @@ export type CacheSelection = {
 export type Analysis = {
   kind: "review" | "profile" | "lighting";
   regionBake?: {
+    sources: Record<string, string>;
     targets: string[];
-    include: string[];
     size: number;
     samples: number;
   };
