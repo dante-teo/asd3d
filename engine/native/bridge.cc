@@ -45,6 +45,7 @@
 namespace blender {
 void asd_set_sequence(Render *);
 bool asd_has_metal();
+void asd_new_scene(bContext *);
 std::string asd_cycles_device();
 nlohmann::ordered_json asd_edit_mesh(Main *, Mesh *, const nlohmann::ordered_json &, Mesh *);
 void asd_write_volume(const std::string &,
@@ -129,6 +130,14 @@ struct Bridge {
     handles["context"] = RNA_pointer_create_discrete(nullptr, RNA_Context, C);
     handles["layer"] = RNA_pointer_create_id_subdata(
         scene->id, RNA_ViewLayer, CTX_data_view_layer(C));
+  }
+
+  static wmOperatorType *executable_operator(const string &name)
+  {
+    auto *ot = WM_operatortype_find(name.c_str(), true);
+    if (!ot || !ot->exec)
+      throw runtime_error("Unavailable operator " + name);
+    return ot;
   }
 
   PointerRNA resolve(const string &path)
@@ -1053,8 +1062,10 @@ struct Bridge {
   {
     const string alias = cmd.value("as", "");
     const Json args = cmd.value("args", Json::object());
-    if (cmd.contains("release")) {
+    if (cmd.contains("reset")) {
       finish_sequence();
+      asd_new_scene(C);
+      *this = Bridge(C, metal);
       return nullptr;
     }
     if (cmd.contains("capture"))
@@ -1092,6 +1103,7 @@ struct Bridge {
       Json ids = Json::array();
       string search = cmd.at("operators");
       for (auto *ot : WM_operatortypes_registered_get()) {
+        if (!ot->exec) continue;
         string name = ot->idname;
         const auto sep = name.find("_OT_");
         if (sep != string::npos) {
@@ -1105,9 +1117,7 @@ struct Bridge {
       return ids;
     }
     if (cmd.contains("operator")) {
-      auto *ot = WM_operatortype_find(cmd.at("operator").get_ref<const string &>().c_str(), true);
-      if (!ot)
-        throw runtime_error("Operator is unavailable");
+      auto *ot = executable_operator(cmd.at("operator"));
       OperatorProperties props(ot);
       auto info = describe(props.ptr);
       info["poll"] = WM_operator_poll(C, ot);
@@ -1167,25 +1177,22 @@ struct Bridge {
       mesh(cmd);
     else if (cmd.contains("op")) {
       string name = cmd.at("op");
-      auto *ot = WM_operatortype_find(name.c_str(), true);
-      if (!ot)
-        throw runtime_error("Unavailable operator " + name);
+      auto *ot = executable_operator(name);
       if (!WM_operator_poll(C, ot))
         throw runtime_error("Operator unavailable in current context: " + name);
       OperatorProperties props(ot);
       for (const auto &[key, value] : args.items())
         write(props.ptr, key, value, false);
+      // The compatibility operator replaces Main just like a V3 reset.
+      const bool resets_scene = string(ot->idname) == "WM_OT_read_factory_settings";
+      if (resets_scene)
+        finish_sequence();
       const auto status = WM_operator_name_call_ptr(
           C, ot, wm::OpCallContext::ExecDefault, &props.ptr, nullptr);
       if (!(status & OPERATOR_FINISHED))
         throw runtime_error("Operator did not finish: " + name);
-      if (name == "wm.read_factory_settings" || name == "wm.read_homefile" ||
-          name == "wm.open_mainfile")
-      {
-        // Rebuild the root pointers after Blender replaces Main. Aliases always
-        // belong to one scene, even when a shot reuses its rendering process.
+      if (resets_scene)
         *this = Bridge(C, metal);
-      }
       if (name == "object.bake") {
         auto hardware = asd_cycles_device();
         if (hardware.empty())
@@ -1294,7 +1301,8 @@ int asd_run(bContext *C, const char *request)
 {
   try {
     if (string(request) == "probe") {
-      std::cout << "ASD3D_NATIVE_V2 " << (asd_has_metal() ? "metal" : "cpu") << std::endl;
+      std::cout << "ASD3D_NATIVE_V" << ASD3D_NATIVE_PROTOCOL << " "
+                << (asd_has_metal() ? "metal" : "cpu") << std::endl;
       asd_cycles_exit();
       return 0;
     }
@@ -1335,6 +1343,7 @@ int asd_run(bContext *C, const char *request)
     batch(input.at("finish"));
     bridge.finish_sequence();
     asd_cycles_exit();
+    std::cout << "ASD3D_SESSION_END" << std::endl;
     return 0;
   }
   catch (const std::exception &e) {

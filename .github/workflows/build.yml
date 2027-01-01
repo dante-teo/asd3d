@@ -92,6 +92,9 @@ jobs:
           base: ${{ steps.inputs.outputs.base }}
       - name: Stage and verify native runtime
         run: bun run engine stage
+      - name: Audit compiled sources, resources and linked symbols
+        if: *build-blender
+        run: bun engine/audit.ts
       - name: Save Mantaflow library
         if: *build-flow
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5

@@ -1,3 +1,5 @@
+import { protocol } from "./protocol.ts";
+import { lean } from "./lean.ts";
 import { latest, checkRelease } from "./releases.ts";
 import { buildFlow } from "./flow/build.ts";
 import { stage } from "./stage.ts";
@@ -119,7 +121,11 @@ if (!existsSync(src)) {
   symlinkSync(join(pristine, "lib"), join(src, "lib"));
   symlinkSync(join(pristine, "tests"), join(src, "tests"));
 }
+const overlay = join(src, ".asd3d-overlay.json");
+const patched = new Set<string>();
 function patch(file: string, change: (s: string) => string) {
+  if (patched.has(file)) throw Error("Duplicate overlay edit: " + file);
+  patched.add(file);
   const source = readFileSync(join(pristine, file), "utf8"),
     next = change(source);
   if (next === source) throw Error("Upstream changed: " + file);
@@ -135,10 +141,15 @@ patch("source/blender/nodes/CMakeLists.txt", (s) =>
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/discover_nodes.py",
       '"' + join(here, "discover.ts") + '"',
     )
+    .replace(
+      /^  intern\/(?:\w+caller_ui|\w+_gizmos|socket_search_link)\.cc\n/gm,
+      "",
+    )
     .replace("${PYTHON_EXECUTABLE}", '"' + process.execPath + '"'),
 );
 patch("intern/cycles/blender/CMakeLists.txt", (s) =>
   s
+    .replace("  display_driver.cpp", "")
     .replace("  python.cpp", '  "' + join(here, "cycles.cpp") + '"')
     .replace(/set\(ADDON_FILES[\s\S]*?\n\)/, "")
     .replace(/^delayed_install.*ADDON_FILES.*$/m, ""),
@@ -241,17 +252,19 @@ void asd_set_sequence(Render *next)
 });
 patch("source/creator/CMakeLists.txt", (s) =>
   s
+    .replace(/^ +creator_(?:args|signals)\.cc\n/gm, "")
+    .replace(/# Geometry icons\.[\s\S]*?unset\(_icon_files\)/, "")
+    .replace(/# Studio Lights[\s\S]*?# Bundle assets/, "# Bundle assets")
+    .replace(
+      "setup_platform_linker_flags(blender)",
+      `$&\ntarget_link_options(blender PRIVATE "LINKER:-dead_strip")\ntarget_compile_definitions(blender PRIVATE ASD3D_NATIVE_PROTOCOL=${protocol})`,
+    )
     .replace(
       "set(SRC\n",
-      'set(SRC\n  "' +
-        join(here, "bridge.cc") +
-        '"\n  "' +
-        join(here, "spatial.cc") +
-        '"\n  "' +
-        join(here, "mesh.cc") +
-        '"\n  "' +
-        join(here, "volume.cc") +
-        '"\n',
+      "set(SRC\n" +
+        ["bridge", "spatial", "mesh", "volume"]
+          .map((name) => `  "${join(here, name + ".cc")}"\n`)
+          .join(""),
     )
     .replace(
       "set(INC\n",
@@ -259,28 +272,15 @@ patch("source/creator/CMakeLists.txt", (s) =>
     )
     .replace(
       "set(LIB\n",
-      "set(LIB\n  PRIVATE bf_intern_cycles\n  PRIVATE bf::bmesh\n",
+      "set(LIB\n  PRIVATE bf_intern_cycles\n  PRIVATE bf::bmesh\n  PRIVATE bf_editor_util bf_editor_geometry bf_editor_lattice bf_editor_uvedit\n",
     ),
 );
-patch("source/creator/creator.cc", (s) =>
-  s
-    .replace(
-      /  WM_init\(C, argc, argv\);[\s\S]*?#endif/,
-      `  WM_init(C, argc, argv);
-  if (const char *request = getenv("ASD3D_NATIVE_JOB")) {
-    WM_exit(C, asd_run(C,request));
-  }`,
-    )
-    .replace(
-      "namespace blender {",
-      "namespace blender {\nint asd_run(bContext *, const char *);",
-    ),
-);
+lean(patch, pristine);
 patch("intern/cycles/blender/device.cpp", (s) =>
   s.replace(
-    "  /* Find cycles preferences. */",
+    /static void adjust_device_info_from_preferences[\s\S]*?(DeviceInfo blender_device_info[^{]*\{)[\s\S]*?CCL_NAMESPACE_END/,
     `
-  if (BlenderSession::device_override != DEVICE_MASK_ALL) {
+  $1
     vector<DeviceInfo> devices;
     for (DeviceInfo info : Device::available_devices(BlenderSession::device_override)) {
       if (!info.meets_driver_requirement) continue;
@@ -290,26 +290,27 @@ patch("intern/cycles/blender/device.cpp", (s) =>
     if (devices.empty()) return Device::dummy_device("No requested Cycles device");
     preferences_device = Device::get_multi_device(devices, blender_device_threads(b_scene), background);
     return preferences_device;
-  }
+}
+CCL_NAMESPACE_END
 `,
   ),
 );
 patch("source/blender/asset_system/intern/disk_file_hash_service.cc", (s) =>
   s.replaceAll("UNUSED_VARS(C, hash_algorithm", "UNUSED_VARS(hash_algorithm"),
 );
-// A headless build never shows UI unit hints.
-patch("source/blender/editors/interface/interface_handlers.cc", (s) =>
-  s.replaceAll(
-    "!BPY_string_compile_check(data->text_edit.edit_string)",
-    "true",
-  ),
-);
-patch("source/blender/editors/screen/screen_ops.cc", (s) =>
-  s.replace(
-    /  WM_dropbox_add\(\n      lb, "WM_OT_drop_blend_file".*?;/,
-    '  if (WM_operatortype_find("WM_OT_drop_blend_file", true)) {\n  $&\n  }',
-  ),
-);
+// Restore retired edits on incremental builds. Keep unchanged timestamps
+// so Ninja sees the same inputs as a clean build without recompiling them.
+if (existsSync(overlay)) {
+  for (const file of JSON.parse(readFileSync(overlay, "utf8"))) {
+    if (
+      !patched.has(file) &&
+      /^(source|intern|build_files)\/[\w./-]+$/.test(file) &&
+      !file.includes("..")
+    )
+      cpSync(join(pristine, file), join(src, file));
+  }
+}
+writeFileSync(overlay, JSON.stringify([...patched]));
 const sdk = run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], root, true);
 run([
   "cmake",

@@ -470,8 +470,7 @@ test("native reads flush a clean frame once and invalidate the previous delta", 
   ]);
   expect(calls).toBe(1);
   expect(sent.map((c) => c.op ?? c.set ?? c.get ?? Object.keys(c)[0])).toEqual([
-    "release",
-    "wm.read_factory_settings",
+    "reset",
     "primitive",
     "object.mode_set",
     "scene",

@@ -1,6 +1,7 @@
+import { excludedResource, inspectBundle } from "../bundle.ts";
+import { probe, protocol } from "./protocol.ts";
 import {
   cpSync,
-  readdirSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,22 +17,33 @@ const contents = join(root, ".build/native-install/Blender.app/Contents");
 const output = join(root, "dist/native");
 const version = pin.tag.slice(1).split(".").slice(0, 2).join(".");
 const target = join(output, pin.tag);
+const mantaDir = join(root, ".build/mantaflow-" + pin.tag);
+
+// The upstream install also contains libraries for add-ons. Follow Mach-O
+// dependencies from both entry points and the two dlopen'd denoiser devices.
+function runtimeLibraries() {
+  const dir = join(contents, "Resources/lib");
+  const files = new Set([
+    join(contents, "MacOS/Blender"),
+    join(mantaDir, "libasd_manta.dylib"),
+    join(dir, "libOpenImageDenoise_device_cpu.dylib"),
+    join(dir, "libOpenImageDenoise_device_metal.dylib"),
+  ]);
+  for (const file of files) {
+    const result = Bun.spawnSync(["otool", "-L", file]);
+    if (!result.success)
+      throw Error("Cannot inspect " + file + " " + result.stderr);
+    const deps = result.stdout.toString().matchAll(/^\s+@\S+\.dylib /gm);
+    for (const [dep] of deps) {
+      const name = basename(dep.trim());
+      if (name !== basename(file)) files.add(join(dir, name));
+    }
+  }
+  return files;
+}
+
 function include(path: string) {
-  const file = relative(contents, path);
-  if (
-    /\.blend\d*$|\.(py[cwo]?|pyi|pyd|pyz|icns)$|__pycache__|site-packages|libpython|\/python\/?$|Assets\.car|blender-system-info\.sh/i.test(
-      file,
-    )
-  )
-    return false;
-  if (
-    file.startsWith("Resources/lib/") &&
-    /^lib(usd_ms|osl|MaterialX|openxr_loader|ceres|opentimelineio|opentime|SDL3)/.test(
-      basename(file),
-    )
-  )
-    return false;
-  return true;
+  return !excludedResource.test(relative(contents, path));
 }
 export function stage() {
   const cache = readFileSync(
@@ -46,40 +58,25 @@ export function stage() {
   mkdirSync(output, { recursive: true });
   const temp = mkdtempSync(join(output, ".stage-"));
   try {
+    const required = runtimeLibraries();
     cpSync(join(contents, "MacOS"), join(temp, "bin"), {
       recursive: true,
       filter: include,
     });
     cpSync(join(contents, "Resources"), join(temp, "Resources"), {
       recursive: true,
-      filter: include,
+      filter: (path) =>
+        path.endsWith(".dylib") ? required.has(path) : include(path),
     });
     const flow = join(temp, "Resources/lib/libasd_manta.dylib");
+    cpSync(join(mantaDir, "libasd_manta.dylib"), flow);
     cpSync(
-      join(root, ".build/mantaflow-" + pin.tag, "libasd_manta.dylib"),
-      flow,
-    );
-    cpSync(
-      join(root, ".build/mantaflow-" + pin.tag, "MANTAFLOW-LICENSE"),
+      join(mantaDir, "MANTAFLOW-LICENSE"),
       join(temp, "MANTAFLOW-LICENSE"),
     );
     const exe = join(temp, "bin/Blender");
-    const staged = readdirSync(temp, { recursive: true, encoding: "utf8" });
-    const script = staged.find((file) =>
-      /\.py[cowizd]?$|(^|\/)(?:__pycache__|site-packages|libpython[^/]*|python[0-9.]*)($|\/)/i.test(
-        file,
-      ),
-    );
-    if (script) throw Error("Unexpected scripting runtime in " + script);
-    const libraries = staged
-      .filter((file) => file.endsWith(".dylib"))
-      .map((file) => join(temp, file));
-    const libs = Bun.spawnSync(["otool", "-L", exe, ...libraries]);
-    if (
-      !libs.success ||
-      /libpython|Python\.framework/i.test(libs.stdout.toString())
-    )
-      throw Error("Unexpected native linkage: " + libs.stderr);
+    const { violations } = inspectBundle(exe, temp);
+    if (violations.length) throw Error(violations.join("\n"));
     const manta = Bun.spawnSync(["nm", "-gU", flow]);
     const symbols = manta.stdout.toString();
     if (
@@ -89,20 +86,13 @@ export function stage() {
       )
     )
       throw Error("Missing Mantaflow entry points");
-    const result = Bun.spawnSync([exe, "--background", "--factory-startup"], {
-      env: { ...process.env, ASD3D_NATIVE_JOB: "probe" },
-    });
-    if (
-      !result.success ||
-      !result.stdout.toString().includes("ASD3D_NATIVE_V2")
-    )
-      throw Error("Probe failed: " + result.stdout + " " + result.stderr);
+    probe(exe);
     const assets = "Resources/" + version + "/scripts/addons_core/cycles";
     if (!existsSync(join(temp, assets, "source", "kernel")))
       throw Error("Missing Cycles kernel resources");
     writeFileSync(
       join(temp, "engine.json"),
-      JSON.stringify({ ...pin, assets }),
+      JSON.stringify({ ...pin, assets, protocol }),
     );
     if (existsSync(target)) {
       if (

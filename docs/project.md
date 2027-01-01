@@ -157,6 +157,14 @@ asd3d native describe types.Object.ray_cast --json
 asd3d native describe types.BevelModifier --json
 ```
 
+### Choosing an operator
+
+`asd3d native operators` lists operators with a synchronous execution callback. In a scene, use `await b.operators("mode_set")` to check which names exist. After selecting the target with `b.select(path)`, check `(await b.operator("object.mode_set")).poll` for the current context. A successful poll checks the operator generally. It cannot validate a particular mode argument.
+
+For example, a mesh supports `EDIT` and `OBJECT`. Requests for `SCULPT` or `WEIGHT_PAINT` through `object.mode_set` or `object.mode_set_with_submode` fail with an operator error because their interactive tools are absent. For topology changes, keep the mesh in object mode and use `b.edit`. To move the whole object, set its `location` with `b.set`.
+
+### Building a scene with native operations
+
 This complete scene cuts a sphere out of a block. Modifier names are local to each object. Declare modifiers in stack order. Use a reference for a pointer field. Constraints use the same named stack, for example `constraints: { aim: { type: "TRACK_TO", target: ref('data.objects["subject"]') } }`.
 
 ```ts

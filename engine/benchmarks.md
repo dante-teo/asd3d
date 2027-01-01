@@ -1,0 +1,66 @@
+# Native build and render measurements
+
+## Verification after the mode-switch fix
+
+The rebuilt executable measured **141,511,304 bytes** and contained 256,517 defined symbols. The audit passed with 3,828 Ninja actions, 2,391 compiled objects and 19 staged libraries. The source CLI, bundle and standalone executable reported the same engine digest.
+
+Type checking, 57 unit tests, 28 CPU integration tests and 28 Metal integration tests passed. The mode-switch regression reproduced a segmentation fault before the fix. The corrected build reported errors for unavailable Sculpt and Weight Paint modes and restored Edit mode after switching to Object mode. The two packaged CLIs also reused the same Gallery lightmap across both shots and replayed Fluids frame 26 from the simulation cache.
+
+Against the original reference renders, Beacon, Gallery, Studio and Fluids matched exactly at their authored settings. Eclipse differed in 61 of 1,166,400 pixels by at most one 8-bit level per channel. All 48 Beacon patrol frames matched at 15% scale and two samples.
+
+## Original cleanup benchmark
+
+The tables below record the earlier binary before the protocol, reset and mode-switch changes. The cold build and timing measurements were not repeated for the subsequent fixes.
+
+ASD3D at `aa2d0ad` and this overlay use the same Blender 5.3.1 revision on one Apple M1 Max with 32 GB of memory and 24 GPU cores. The build used Apple Clang 21, CMake 4.1.3 and Ninja 1.13. Sizes use decimal MB. Memory uses MiB.
+
+| Release arm64 | Original | Reduced |
+| --- | ---: | ---: |
+| Clean compile and link, seconds | 1,195.93 | 839.83 |
+| Ninja actions | 6,768 | 3,828 |
+| Compiled objects | 4,098 | 2,391 |
+| Editor objects including generated data | 1,738 | 172 |
+| Editor C++ sources | 896 | 171 |
+| Window manager objects | 44 | 9 |
+| GHOST objects | 18 | 6 |
+| Defined symbols | 398,819 | 256,515 |
+| Executable, bytes | 188,606,632 | 141,511,288 |
+| Staged libraries | 26 | 19 |
+| Complete native package, bytes | 397,944,497 | 339,474,647 |
+| Build peak RSS, MiB | 1,470 | 1,932 |
+| Probe wall time, seconds | 0.37 | 0.29 |
+| Probe peak RSS, MiB | 126.75 | 89.23 |
+
+Each cold run used a new build directory without ccache and `/usr/bin/time -l ninja -C <build> -j 9 blender`. This excludes downloads, configuration, installation and the unchanged separate Mantaflow build. Both compilations overlapped other work. The single wall times are indicative. Build peak RSS rose even as total object count fell. The OS reports a high-water mark for the command, without summing concurrent compiler processes. The probe is the median of five launches per binary.
+
+[The audit](audit.ts) compares the target's compile commands with actual object files and Ninja's log. It inspects generated node sources, resources, link commands, defined symbols and library dependencies. The original fails the checks for GUI sources, shaders, editor archives, bundled studio lights, symbols and AppKit. The staged engine passes. For instance, `nm -jU` finds 228 names matching `GHOST_Window|BlenderWindow|GHOST_SystemCocoa` in the original and zero in the reduced engine. These are targeted checks. Data schemas and shared context functions remain.
+
+The executable and 19 staged dylibs have no direct AppKit, Cocoa, Carbon, OpenGL or Python framework dependency. A Metal probe with dynamic loader tracing showed macOS loading OpenGL indirectly. An empty executable linked with Metal and the system library reproduced this. AppKit, Cocoa and Carbon were absent from the reduced probe.
+
+### Production comparisons
+
+The table uses medians from three interleaved runs per version after compilation. Each command launched the corresponding CLI from source, rendered a fresh frame with `--scale 40 --samples 6 --verbose --json` and used `ASD3D_TRACE=1`. The renderer time is the last field of `ASD3D_ENGINE`. Wall time includes CLI startup, scene preparation and publication. RSS is the maximum resident set size reported by macOS `/usr/bin/time -l` for the command. It does not measure GPU memory separately.
+
+| Project and shot | Backend | Renderer ms, old → new | Wall ms, old → new | Peak RSS MiB, old → new |
+| --- | --- | ---: | ---: | ---: |
+| Beacon hero | Cycles CPU | 718 → 959 | 1,960 → 2,060 | 488 → 459 |
+| Eclipse poster | Cycles Metal | 3,326 → 3,451 | 9,080 → 8,810 | 3,051 → 3,000 |
+| Gallery wide | EEVEE Metal | 205 → 181 | 1,400 → 1,120 | 289 → 209 |
+| Studio poster | Cycles CPU | 773 → 848 | 1,870 → 1,770 | 471 → 439 |
+| Fluids poster | EEVEE Metal | 184 → 148 | 6,940 → 6,420 | 305 → 226 |
+
+A separate comparison used the authored dimensions and samples with the same backends. All decoded RGBA values matched for Beacon (1024×768, 24 samples), Gallery (960×540, 16), Studio (1280×720, 16) and Fluids (960×540, 12). In Eclipse (1440×810, 24), 50 pixels differed by at most one 8-bit level per channel. These are the five projects included in this checkout.
+
+Peak memory was lower on all five median comparisons. Eclipse fluctuated considerably across runs. The original rendered first on each backend, so shader cache warmup can favor the second binary. The renderer call was slower for all three short Cycles benchmarks. Beacon also took longer from launch to completion.
+
+Repeating the Cycles measurements at 100% resolution and 16 samples gave the following medians over three interleaved runs. The Studio renderer was 1.8% slower while overall time was similar. Three runs per case give limited precision, especially for GPU memory and shader compilation.
+
+| Project and shot | Backend | Renderer ms, old → new | Wall ms, old → new | Peak RSS MiB, old → new |
+| --- | --- | ---: | ---: | ---: |
+| Beacon hero | Cycles CPU | 9,446 → 8,670 | 10,730 → 9,720 | 1,410 → 1,381 |
+| Studio poster | Cycles CPU | 7,806 → 7,949 | 8,940 → 8,900 | 1,570 → 1,538 |
+| Eclipse poster | Cycles Metal | 9,683 → 9,201 | 15,190 → 14,580 | 4,785 → 4,755 |
+
+The Beacon patrol sequence used Cycles CPU at 15% scale and two samples. Both versions reused the render graph for frames 2 through 48. All 48 decoded frame buffers were identical.
+
+These comparisons cover the shipped projects and tested API paths. Third-party scripts that depend on arbitrary Blender operators still need a [compatibility check](../docs/project.md#choosing-an-operator).

@@ -190,12 +190,7 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
       await send(batch);
     }
     async function fresh(batch: Command[]) {
-      const reset = started
-        ? [
-            { release: true },
-            { op: "wm.read_factory_settings", args: { use_empty: false } },
-          ]
-        : [];
+      const reset = started ? [{ reset: true }] : [];
       started = true;
       previous = undefined;
       await submit([...reset, ...batch]);
@@ -266,16 +261,13 @@ export async function nativeSession(
     job,
     JSON.stringify({ ...settings, commands: [], finish: [] }),
   );
-  const proc = Bun.spawn(
-    [executable, "--background", "--factory-startup", "--threads", "0"],
-    {
-      cwd: folder,
-      env: { ...process.env, ASD3D_NATIVE_JOB: job },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
+  const proc = Bun.spawn([executable], {
+    cwd: folder,
+    env: { ...process.env, ASD3D_NATIVE_JOB: job },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   let tail = "";
   let backend: { engine: string; device: string; hardware: string } | undefined;
   let receiver: ((v: unknown) => void) | undefined;

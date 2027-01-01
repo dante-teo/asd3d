@@ -536,8 +536,69 @@ integration(
     try {
       const doctor = JSON.parse(run(cli("doctor")));
       expect(doctor.renderer.version).toBe("5.3.1");
+      // Both reset paths must discard the old Main and rebind scene handles.
+      const { executable, resources } = doctor.renderer;
+      const job = join(dir, "reset.json");
+      writeFileSync(
+        job,
+        JSON.stringify({ resources, device: "cpu", commands: [], finish: [] }),
+      );
+      const resets = [
+        { op: "wm.read_factory_settings", args: { use_empty: true } },
+        { reset: true },
+      ];
+      const batches = resets.map((reset) =>
+        JSON.stringify([
+          { set: "scene", args: { name: "Previous" } },
+          reset,
+          { get: "scene.name" },
+        ]),
+      );
+      batches.push(JSON.stringify([{ op: "mesh.primitive_cube_add" }]));
+      for (const mode of ["EDIT", "OBJECT", "OBJECT"]) {
+        batches.push(
+          JSON.stringify([
+            { op: "object.mode_set", args: { mode, toggle: true } },
+            { get: "active.mode" },
+          ]),
+        );
+      }
+      const session = Bun.spawnSync([executable], {
+        env: { ...process.env, ASD3D_NATIVE_JOB: job },
+        stdin: Buffer.from([...batches, "end", ""].join("\n")),
+      });
+      expect(session.exitCode).toBe(0);
+      expect(
+        session.stdout.toString().match(/ASD3D_REPLY "Scene"/g),
+      ).toHaveLength(2);
+      expect(
+        session.stdout.toString().match(/ASD3D_REPLY "(?:EDIT|OBJECT)"/g),
+      ).toEqual([
+        'ASD3D_REPLY "EDIT"',
+        'ASD3D_REPLY "OBJECT"',
+        'ASD3D_REPLY "EDIT"',
+      ]);
+      // A mesh can support modes whose interactive toggles aren't built.
+      for (const [op, mode, toggle] of [
+        ["object.mode_set", "SCULPT", false],
+        ["object.mode_set_with_submode", "WEIGHT_PAINT", true],
+      ] as const) {
+        const commands = [
+          { op: "mesh.primitive_cube_add" },
+          { op, args: { mode, toggle } },
+        ];
+        const result = Bun.spawnSync([executable], {
+          env: { ...process.env, ASD3D_NATIVE_JOB: job },
+          stdin: Buffer.from(JSON.stringify(commands) + "\nend\n"),
+        });
+        expect(result.signalCode).toBeFalsy();
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain(
+          "Operator did not finish: " + op,
+        );
+      }
       expect(run(["otool", "-L", doctor.renderer.executable])).not.toMatch(
-        /libpython|Python.framework/i,
+        /libpython|(?:Python|AppKit|Cocoa|Carbon|OpenGL)\.framework/i,
       );
       expect(
         JSON.parse(run(cli("native", "operators", "primitive_cube"))),
@@ -560,12 +621,23 @@ export default scene({
   key:{light:[3,-4,6],power:700,size:3},
   nativeChecks:{native:async b=>{
     const base='data.objects["base"]'
+    const ops=await b.operators()
+    for(const name of ["object.lightprobe_cache_bake","anim.keyframe_insert",
+      "grease_pencil.layer_add","object.bake","wm.alembic_import"]) {
+      if(!ops.includes(name))throw Error("missing native operator "+name)
+    }
+    if(ops.some(name=>/^(screen|outliner|file|preferences)[.]|^wm[.]window/.test(name)))
+      throw Error("interactive operator exposed")
     const edge=base+'.modifiers["edge"]'
     if(await b.get(edge+".segments")!==3)throw Error("modifier")
     const info=await b.describe(base)
     if(!info.fields.location||!info.methods.select_set)throw Error("object info")
     if((await b.get(base+".data.vertices")).length!==8)throw Error("topology")
     b.op("mesh.primitive_uv_sphere_add",{radius:.75,location:[0,-1,1]},"tool")
+    b.op("object.material_slot_add")
+    if((await b.get("tool.material_slots")).length!==1)throw Error("add slot")
+    b.op("object.material_slot_remove")
+    if((await b.get("tool.material_slots")).length)throw Error("remove slot")
     b.set("tool",{name:"Cutter",hide_render:true})
     b.call(base+".modifiers.new",{name:"cut",type:"BOOLEAN"},"cut")
     b.set("cut",{object:ref("tool"),operation:"DIFFERENCE"})
@@ -1270,7 +1342,7 @@ export default scene({
         cli("bake", root, "--shot", "turn", "--verbose"),
       );
       expect(cmd.exitCode).toBe(0);
-      expect(cmd.stderr.toString().match(/Blender quit/g)?.length).toBe(1);
+      expect(cmd.stderr.toString().match(/ASD3D_SESSION_END/g)?.length).toBe(1);
       const bake = JSON.parse(cmd.stdout.toString());
       expect(bake.states).toBe(78);
       const meshes = (f: number) =>
@@ -1405,7 +1477,9 @@ export default scene(({frame})=>({
         cli("render", root, "--shot", "turn", "--keep-frames", "--verbose"),
       );
       expect(full.exitCode).toBe(0);
-      expect(full.stderr.toString().match(/Blender quit/g)?.length).toBe(1);
+      expect(full.stderr.toString().match(/ASD3D_SESSION_END/g)?.length).toBe(
+        1,
+      );
       const [result] = JSON.parse(full.stdout.toString());
       const [single] = JSON.parse(
         run(cli("render", root, "--shot", "turn", "--frame", "3")),

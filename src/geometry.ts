@@ -134,8 +134,6 @@ export function compiler() {
     } = {},
   ) => {
     const commands: Command[] = [
-      { op: "object.select_all", args: { action: "SELECT" } },
-      { op: "object.delete" },
       {
         set: "scene.render",
         args: {

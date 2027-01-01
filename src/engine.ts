@@ -1,3 +1,4 @@
+import { probe, protocol } from "../engine/native/protocol.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import pin from "../engine/upstream.lock.json";
@@ -23,21 +24,15 @@ export function engine() {
   const info = JSON.parse(readFileSync(join(dir, "engine.json"), "utf8"));
   if (info.commit !== pin.commit)
     throw Error("Native engine revision mismatch");
-  const result = Bun.spawnSync(
-    [executable, "--background", "--factory-startup"],
-    { env: { ...process.env, ASD3D_NATIVE_JOB: "probe" } },
-  );
-  const device = /ASD3D_NATIVE_V2 (metal|cpu)/.exec(
-    result.stdout.toString(),
-  )?.[1];
-  if (!result.success || (device !== "cpu" && device !== "metal"))
-    throw Error("Native engine probe failed: " + result.stderr);
+  if (info.protocol !== protocol)
+    throw Error("Native engine protocol mismatch. Run bun run engine build.");
+  const device = probe(executable);
   return {
     executable,
     mantaflow: mantaflowLibrary(),
     engines: device === "metal" ? ["cycles", "eevee"] : ["cycles"],
     resources: join(dir, info.assets),
-    device: device as "cpu" | "metal",
+    device,
     version: pin.tag.slice(1),
     commit: pin.commit,
     digest: new Bun.CryptoHasher("sha256")

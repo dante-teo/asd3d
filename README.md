@@ -204,6 +204,10 @@ Render a whole video in one invocation so compatible frames can reuse the scene.
 
 Yes. asd3d runs TypeScript with Bun and drives its own native Blender build. The Homebrew package includes both. Author scenes in a `.asd3d` project and [import assets](docs/project.md#assets-and-shared-scripts) such as GLB or OBJ. The project format does not accept a `.blend` file as a scene.
 
+### Which Blender operators can I use?
+
+Run `asd3d native operators --json` to list synchronous operations in your installed engine. The runtime has no interactive viewport or tool panels. For example, you can edit mesh geometry directly, but switching to Sculpt mode fails. See [native operations](docs/project.md#native-operations) for context checks and mesh edits.
+
 ### Does asd3d require a GPU or an AI service?
 
 On an Apple silicon Mac, Cycles can render on the CPU or use Metal. EEVEE requires Metal. Run `asd3d doctor --json` to check your setup. With local assets and the tools installed, rendering and documentation lookup work offline. No AI account or API key is required.
@@ -235,6 +239,8 @@ bun run engine build
 
 ```sh
 bun run build
+bun run compile
+bun engine/audit.ts
 export PATH="$PWD/dist:$PATH"
 asd3d doctor
 bun run check
@@ -244,6 +250,8 @@ bun run test:metal
 ```
 
 The source launcher, bundle and standalone executable share the versioned `dist/native/` directory. Keep `native/` beside the distributed CLI. Set `ASD3D_FFMPEG` to select a specific FFmpeg executable. Use `"$(brew --prefix asd3d)/bin/asd3d" doctor` to check a separate Homebrew install.
+
+The [native build audit](engine/README.md#verification) checks the compiled graph and staged runtime. See [measurements](engine/benchmarks.md) for build size, memory, render timings and image comparisons.
 
 Run `bun run finder` to register the optional macOS Finder helper. Double-click a package to reveal its manifest without running code. Choose **Show Package Contents** to edit it.
 

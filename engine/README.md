@@ -57,15 +57,40 @@ Run `bun run engine check` to compare the lock with the newest stable upstream t
 
 - `sync` checks out the pinned upstream commit under `.build/sources/<tag>`, initializes the matching Apple library submodule and fetches LFS inputs. Python library objects are excluded. The upstream repository itself includes unused source for platforms and modules that are excluded from this build.
 - [build.ts](native/build.ts) makes a disposable build tree under `.build/native-src-<tag>`. The source checkout remains unchanged. Every overlay edit is derived from the original pinned file. The native Blender and standalone Mantaflow build directories are `.build/native-<tag>` and `.build/mantaflow-<tag>`.
-- [headless.cmake](headless.cmake) sets background runtime features. EEVEE needs a Cocoa graphics context even with `--background`, so the stripped window-system backend is disabled. Cycles runs on CPU or Metal. EEVEE needs Metal.
+- [headless.cmake](headless.cmake) selects render backends. [lean.ts](native/lean.ts) edits CMake dependencies, source lists, shader generation, RNA and mixed implementation files before configuration. [offscreen.mm](native/offscreen.mm) creates Metal contexts for EEVEE and shader workers. Cycles supports CPU and Metal. Neither engine needs a desktop window.
 - [discover.ts](native/discover.ts) registers Blender nodes at build time. [cycles.cpp](native/cycles.cpp), [settings.inc](native/settings.inc) and [passes.inc](native/passes.inc) register the native Cycles render engine, RNA properties and render passes. Review settings, pass names and device selection against the pinned source on version updates.
-- [stage.ts](native/stage.ts) filters the native install into a temporary destination, checks linkage and runs a probe before replacing the previous staged engine. Preserve bundled license notices. The Cycles resource path contains shader and kernel sources for the Metal compiler.
+- [stage.ts](native/stage.ts) follows dylib dependencies from the renderer, Mantaflow and dynamically loaded CPU and Metal denoisers. Staging and the audit share [bundle checks](bundle.ts). Staging and the CLI use the same [probe and protocol version](native/protocol.ts), which the build passes to the bridge. Preserve bundled license notices. The Cycles resource path contains shader and kernel sources for the Metal compiler.
+
+### Native boundary
+
+The executable accepts only the ASD3D job channel. [runtime.inc](native/runtime.inc) creates an empty database and registers synchronous operators. [context.inc](native/context.inc) provides scene and view-layer access. Bare window, workspace and screen records carry the active scene and selection for native operator polling. They have no OS window, editor areas, keymaps or event loop. Render defaults and asset library paths still use Blender data structures. Serialized types and some field descriptions retain UI terminology.
+
+| Retained subsystem | ASD3D use |
+| --- | --- |
+| DNA, RNA, kernel and dependency graph | Typed data, animation evaluation, constraints, rigging, modifiers and simulation |
+| BMesh, geometry nodes and selected editor functions | Topology, UVs, weights, material slots, keying, import and baking |
+| Render pipeline, draw manager, GPU and compositor | EEVEE, Grease Pencil, shader compilation, passes and final image composition |
+| Cycles and denoising devices | Path tracing, texture and lighting bakes |
+| Image, font, movie and asset IO | Text geometry, textures, sequences, color management and asset decoding |
+| Mantaflow and OpenVDB | Fluid kernels, density grids and cached simulation playback |
+
+The public project format and TypeScript entry points stay in ASD3D. Scripts that invoke arbitrary Blender operators need a [compatibility check](../docs/project.md#choosing-an-operator). The modal transform dispatcher and editor macros are absent.
+
+### Maintaining mode switches
+
+Blender's mode enum describes what an object type can support. The runtime can register `object.mode_set` without registering every mode's toggle. In [the overlay](native/lean.ts), keep the following checks together when updating `object_modes.cc` and `object_edit.cc`.
+
+- Resolve the entry or exit toggle and check its execution callback before dispatch. A missing toggle must never reach a diagnostic that reads its name through a null pointer.
+- Propagate a failed switch as `OPERATOR_CANCELLED` from both mode-setting operators. Update the saved mode and apply mesh selection options only after success.
+- Run the [native operator regression](../tests/render.test.ts) against the staged executable. It checks Edit → Object → Edit restoration and verifies that unavailable Sculpt and Weight Paint requests exit with a reported error and no crash.
+
+For upgrades, review each source slice against the pinned checkout. Unchanged overlay output is an error for a requested file patch. Test a new build directory as well as incremental builds, since an old generated header can conceal a missing dependency. Run `bun engine/audit.ts` after staging. It checks the Ninja target, compiled outputs, sources bundled into unity files, generated resources, link command, symbols and staged libraries. A binary cache hit skips graph inspection in CI because it contains only the installation and CMake cache.
 
 ## TypeScript and native boundaries
 
 [jobs.ts](../src/jobs.ts) resolves project settings, selects the device and runs each trusted shot or bake in a fresh Bun process. [worker.ts](../src/worker.ts) dispatches frame rendering, Cycles baking or simulation. [render.ts](../src/render.ts) owns video resume and output publication. [bakes.ts](../src/bakes.ts) publishes complete bake generations and checks them on playback. The worker compiles each frame into native instructions. [bridge.cc](native/bridge.cc) executes them through Blender's native reflection system (RNA), operators and dependency graph. [mesh.cc](native/mesh.cc) dispatches typed selections and arguments to the native BMesh operator registry. Native callbacks can submit more instructions and await queries over a private stdin/stdout stream. A shot keeps its native process open. [incremental.ts](../src/incremental.ts) groups compiled commands by stable object ID, compares immutable signatures and hashes each binary payload. The first frame builds the scene. Compatible frames send changed properties and geometry. The bridge holds the render context and Cycles session until release. The build overlay refreshes the small pipeline graph separately from the persistent engine graph. The engine exits with the shot.
 
-A native read flushes a complete isolated frame before answering. Unsupported operations and incompatible command streams also use full construction. The compiler separates rig setup, user callbacks and camera direction. The frame runner releases the render context before replacing Blender Main. Native protocol V2 requires a rebuilt engine.
+A native read flushes a complete isolated frame before answering. Unsupported operations and incompatible command streams also use full construction. The compiler separates rig setup, user callbacks and camera direction. The private V3 reset command releases the render context, replaces Blender Main and discards old handles. Rebuild the engine and CLI together when changing this protocol.
 
 ### Frame update invariants
 
@@ -100,7 +125,19 @@ Blender's stock fluid modifier embeds a Python scheduler. It is disabled. [flow/
 
 ## Verification
 
+See the [build and render measurements](benchmarks.md) for the before and after comparison, test conditions and remaining compatibility limits.
+
+Finish staging before starting tests. The engine digest identifies cached frames, so replacing a binary during a resume test can invalidate the frames being checked. After changing the overlay, rebuild and stage before running the focused operator test.
+
 ```sh
+bun run engine build
+ASD3D_INTEGRATION=1 bun test tests/render.test.ts -t 'native build, runtime'
+```
+
+Run the complete checks before publishing a build.
+
+```sh
+bun engine/audit.ts
 bun run check
 bun run test
 bun run test:render
