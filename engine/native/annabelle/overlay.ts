@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { edits } from "./edits.ts";
+import { edits } from "../edits.ts";
 import { metal } from "./profile.ts";
 import { checkShadowShaders, shadow } from "./shadow.ts";
 

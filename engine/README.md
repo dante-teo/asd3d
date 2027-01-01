@@ -2,6 +2,8 @@
 
 TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), Cycles and [Annabelle](annabelle.md), ASD3D’s successor to EEVEE, and its native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
 
+**Cycles on Metal** — The latest M1 Max check failed numerical equivalence on the first frame of both test shots. The combined lightmap passed only on retry. See the [validation results](cycles-performance.md#current-validation-status) and [reproduction steps](cycles-performance.md#reproduction) before assessing the overlay.
+
 ## Build on Apple silicon
 
 Use Bun, Git, Git LFS, CMake, Ninja, Xcode and its macOS SDK. The first sync downloads the pinned source and large precompiled macOS dependencies. Use a normal developer shell with Metal access for GPU tests.
@@ -95,7 +97,7 @@ Keep Blender and its Apple libraries pinned together. Treat Tambora as a researc
 
 1. Before changing the lock or the overlay, save a baseline with the commands below. Keep the approved build, source revision, PNGs, manifests and timing receipts together. Use a fresh directory for each trial.
 2. For Blender, run `bun run engine upgrade`, then `bun run engine checkout` and `bun run engine overlay`. The last command tries the actual patches in memory against the clean pin, before downloading the Apple libraries or compiling. It checks source anchors and two shadow shader assumptions. It cannot validate GPU execution. Review upstream changes to the areas below even when it passes. Compare the old and new checkouts directly if the shallow clones lack history.
-3. Keep headless pruning in [lean.ts](native/lean.ts). Compose edits to shared EEVEE files in its `renderPipeline` function. Keep renderer hooks in [overlay.ts](native/annabelle/overlay.ts), substantive code in the adjacent C++, BSL and Metal files, and profiling in [profile.ts](native/annabelle/profile.ts). Use [edits](native/annabelle/edits.ts) for exact single replacements. When upstream covers a local change, test removing that change before adapting it.
+3. Keep headless pruning in [lean.ts](native/lean.ts). Compose edits to shared EEVEE files in its `renderPipeline` function. Keep renderer hooks in [overlay.ts](native/annabelle/overlay.ts), substantive code in the adjacent C++, BSL and Metal files, and profiling in [profile.ts](native/annabelle/profile.ts). Use [edits](native/edits.ts) for exact single replacements. When upstream covers a local change, test removing that change before adapting it.
 4. For a Tambora idea, record the commit and relevant source in the design notes. Port one change at a time with the Blender pin held fixed. Check synchronization, precision and history assumptions on Metal. For example, cross-frame lighting reuse must survive cuts, isolated frames and resume. Compare against the approved build before combining changes.
 5. Run `bun run engine sync` for a new pin, then `bun run engine build`, `./asd3d doctor --json` and the verification steps below. Check the selected binary and Apple GPU. Repeat the sequence checks with the candidate. Keep the previous build available until regressions are understood.
 

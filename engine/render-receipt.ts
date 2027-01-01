@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Shared by the sequence budget and the three-engine image comparison.
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PNG } from "pngjs";
 import { framePath } from "../src/cache.ts";
 import type { Timing } from "../src/delivery.ts";
@@ -25,16 +26,50 @@ export type Result = {
 export type Receipt = {
   command: string[];
   binarySha256: string;
+  blender?: string;
+  linearSha256?: string[];
   inputSha256?: string;
-  summary: { nativeMs: number; wallMs: number };
+  summary: { nativeMs: number; wallMs: number; captureMs?: number };
   pipeline: {
     frame: number;
     nativeMs: number;
     graphMs: number;
     saveMs: number;
+    captureMs?: number;
   }[];
   result: Result;
 };
+
+export function rendererHash(path: string) {
+  return Bun.SHA256.hash(readFileSync(path), "hex");
+}
+
+export function checkBakeBuilds(
+  original: string,
+  candidate: string,
+  sameBuild: boolean,
+) {
+  if (sameBuild && original !== candidate)
+    throw Error("--same-build requires identical Blender binaries");
+  if (!sameBuild && original === candidate)
+    throw Error(
+      "Identical Blender binaries. Use --same-build only for a control.",
+    );
+}
+
+export function captureTimings(log: string, frames: number[]) {
+  const matches = [
+    ...log.matchAll(/^ASD3D_CAPTURE (-?\d+) (\d+(?:\.\d+)?)$/gm),
+  ];
+  if (
+    matches.length !== frames.length ||
+    matches.some((m, i) => Number(m[1]) !== frames[i])
+  )
+    throw Error(
+      "Missing or out-of-order capture timings. Rebuild the validation renderer.",
+    );
+  return matches.map((m) => Number(m[2]));
+}
 
 export function checkResult(r: Result, engine: string, shot: string) {
   if (
@@ -72,6 +107,17 @@ export function checkInputs(reference: Receipt, run: Receipt) {
     settings.some((key) => expected[key] !== actual[key])
   )
     throw Error("Mismatched project, shot inputs or settings");
+}
+
+// The native capture writes tightly packed, host-endian RGBA floats.
+export function linearFrame(folder: string, r: Result, frame: number) {
+  const bytes = readFileSync(join(folder, frame + ".rgba32f"));
+  if (bytes.length !== r.width * r.height * 4 * Float32Array.BYTES_PER_ELEMENT)
+    throw Error("Invalid linear capture for frame " + frame);
+  return {
+    sha256: Bun.SHA256.hash(bytes, "hex"),
+    rgba: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4),
+  };
 }
 
 export function pixels(r: Result, t: Timing) {

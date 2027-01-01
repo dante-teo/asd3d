@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { edits } from "./edits.ts";
+import { edits } from "../edits.ts";
 // Optional diagnostics. "buffers" observes the real submission stream.
 // "stages" introduces extra boundaries for attribution, never for benchmarks.
 const markers: Record<string, [string, string, number?][]> = {

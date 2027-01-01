@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { PNG } from "pngjs";
+import { compareBake, compareCycles, FrameErrors } from "../engine/cycles-quality.ts";
+import { captureTimings, checkBakeBuilds, rendererHash } from "../engine/render-receipt.ts";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -232,63 +234,148 @@ test("offline search finds typed helpers and documentation", () => {
   expect(searchSkills("Mantaflow").text).toContain("Physics");
 });
 
+test("bake controls require matching Blender contents and comparisons require different ones", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cycles-builds-"));
+  try {
+    const original = join(dir, "original");
+    const candidate = join(dir, "candidate");
+    writeFileSync(original, "same");
+    writeFileSync(candidate, "same");
+    const check = (control: boolean) =>
+      checkBakeBuilds(rendererHash(original), rendererHash(candidate), control);
+    expect(() => check(false)).toThrow("Identical Blender binaries");
+    expect(() => check(true)).not.toThrow();
+    writeFileSync(candidate, "different");
+    expect(() => check(false)).not.toThrow();
+    expect(() => check(true)).toThrow("requires identical");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("validation capture timings must match every frame in order", () => {
+  const trace = "ASD3D_CAPTURE 7 0.000\nASD3D_PIPELINE 1 2 3\nASD3D_CAPTURE 8 1.250\n";
+  expect(captureTimings(trace, [7, 8])).toEqual([0, 1.25]);
+  expect(() => captureTimings(trace, [8, 7])).toThrow("capture timings");
+  expect(() => captureTimings(trace, [7])).toThrow("capture timings");
+  expect(() => captureTimings("ASD3D_PIPELINE 1 2 3\n", [7])).toThrow("capture timings");
+});
+
+test("Cycles checks baked float channels without a display transform", () => {
+  const exr = Float32Array.of(-1, 0.8, 12, 0, 0, 2, 0, 1);
+  const empty = Float32Array.of(0, 0, 0, 1);
+  const faint = empty.with(0, 1e-8);
+  expect(compareBake(empty, empty)).toMatchObject({ lit: false, pass: false });
+  expect(compareBake(faint, empty).pass).toBeFalse();
+  expect(compareBake(empty, faint).pass).toBeFalse();
+  expect(compareBake(exr, exr)).toMatchObject({ lit: true, pass: true });
+  const errors = new FrameErrors();
+  errors.add(1, exr, exr);
+  expect(errors.summary()).toMatchObject({ pass: true, identical: 1 });
+  expect(() => errors.add(1, exr, exr.with(3, 1))).toThrow("alpha");
+  expect(() => errors.add(1, exr, exr.with(0, Infinity))).toThrow("Non-finite");
+  errors.add(1, exr, exr.with(2, 12.01));
+  expect(errors.summary().pass).toBeFalse();
+});
+
+test("Cycles validation catches hidden HDR errors, alpha and frame-to-frame drift", () => {
+  const rgba = Float32Array.of(32, 0.5, 0.5, 1);
+  const png = Uint8Array.of(255, 188, 188, 255);
+  const compare = (b: Float32Array) => {
+    const errors = new FrameErrors();
+    errors.add(1, rgba, b, png, png);
+    return errors;
+  };
+  expect(compare(rgba).summary()).toMatchObject({ pass: true, identical: 1 });
+  expect(compare(rgba.with(0, 32.01)).summary().pass).toBeFalse();
+  expect(() => compare(rgba.with(1, NaN))).toThrow("Non-finite");
+  expect(() => compare(rgba.with(3, 0.999999))).toThrow("alpha");
+  const sequence = compare(rgba.with(1, 0.5000015));
+  expect(sequence.summary().pass).toBeTrue();
+  sequence.add(2, rgba, rgba.with(1, 0.4999985), png, png);
+  expect(sequence.summary().pass).toBeFalse();
+  expect(sequence.summary().motion).toBeGreaterThan(1.5e-6);
+  const delivered = compare(rgba);
+  delivered.add(2, rgba, rgba, png, png.with(0, 254));
+  expect(delivered.summary().pass).toBeFalse();
+});
+
+test("Cycles tracks both residuals across pixel boundaries and checks alpha separately", () => {
+  const rgba = new Float32Array(8);
+  const png = new Uint8Array(8);
+  const errors = new FrameErrors();
+  errors.add(1, rgba, rgba.with(2, 3), png, png.with(4, 5));
+  errors.add(2, rgba, rgba.with(4, 4), png, png.with(2, 12));
+  expect(errors.summary().motion).toBeCloseTo(Math.sqrt(25 / 6), 12);
+  expect(errors.summary().displayMotion).toBeCloseTo(Math.sqrt(169 / 6), 12);
+  expect(() => errors.add(3, rgba, rgba, png, png.with(7, 1))).toThrow("alpha");
+  expect(() => errors.add(3, rgba.slice(4), rgba.slice(4))).toThrow("dimensions");
+});
+
+function writeSequenceShot(dir: string) {
+  const shot = join(dir, "shots", "move");
+  mkdirSync(shot, { recursive: true });
+  writeFileSync(join(shot, "shot.json"), '{"start":7,"end":8}');
+  return shot;
+}
+
+function recordSequence(
+  dir: string,
+  name: string,
+  { offset = 0, ms = 10, input = "same", engine = "Annabelle" } = {},
+) {
+  const path = join(dir, name);
+  mkdirSync(path, { recursive: true });
+  const timings = [7, 8].map((frame) => {
+    const image = new PNG({ width: 40, height: 40 });
+    image.data.fill(100);
+    image.data[0] = 100 + (frame === 7 ? offset : -offset);
+    const bytes = PNG.sync.write(image);
+    writeFileSync(framePath(path, frame, "png"), bytes);
+    return {
+      frame,
+      samples: 4,
+      reused: false,
+      sha256: Bun.SHA256.hash(bytes, "hex"),
+      stages: { publishMs: 1 },
+      elapsedMs: ms + 2,
+    };
+  });
+  writeFileSync(
+    join(dir, name + ".json"),
+    JSON.stringify({
+      command: ["bun", "cli", "render", dir],
+      binarySha256: name,
+      inputSha256: input,
+      pipeline: timings.map(({ frame }) => ({
+        frame,
+        nativeMs: ms,
+        graphMs: 0,
+        saveMs: 1,
+      })),
+      summary: { nativeMs: 2 * ms, wallMs: 30 },
+      result: {
+        path,
+        timings,
+        manifest: "sequence",
+        shot: "move",
+        engine,
+        hardware: "test",
+        device: "metal",
+        fps: 24,
+        width: 40,
+        height: 40,
+        frames: 2,
+        samples: 4,
+      },
+    }),
+  );
+}
+
 test("Annabelle upgrade checks catch flicker, slower rendering and mismatched inputs", () => {
   const dir = mkdtempSync(join(tmpdir(), "annabelle-"));
   try {
-    const shot = join(dir, "shots", "move");
-    mkdirSync(shot, { recursive: true });
-    writeFileSync(join(shot, "shot.json"), '{"start":7,"end":8}');
-    function record(
-      name: string,
-      { offset = 0, ms = 10, input = "same", engine = "Annabelle" } = {},
-    ) {
-      const path = join(dir, name);
-      mkdirSync(path, { recursive: true });
-      const timings = [7, 8].map((frame) => {
-        const image = new PNG({ width: 40, height: 40 });
-        image.data.fill(100);
-        image.data[0] = 100 + (frame === 7 ? offset : -offset);
-        const bytes = PNG.sync.write(image);
-        writeFileSync(framePath(path, frame, "png"), bytes);
-        return {
-          frame,
-          samples: 4,
-          reused: false,
-          sha256: Bun.SHA256.hash(bytes, "hex"),
-          stages: { publishMs: 1 },
-          elapsedMs: ms + 2,
-        };
-      });
-      writeFileSync(
-        join(dir, name + ".json"),
-        JSON.stringify({
-          command: ["bun", "cli", "render", dir],
-          binarySha256: name,
-          inputSha256: input,
-          pipeline: timings.map(({ frame }) => ({
-            frame,
-            nativeMs: ms,
-            graphMs: 0,
-            saveMs: 1,
-          })),
-          summary: { nativeMs: 2 * ms, wallMs: 30 },
-          result: {
-            path,
-            timings,
-            manifest: "sequence",
-            shot: "move",
-            engine,
-            hardware: "test",
-            device: "metal",
-            fps: 24,
-            width: 40,
-            height: 40,
-            frames: 2,
-            samples: 4,
-          },
-        }),
-      );
-    }
+    writeSequenceShot(dir);
     const check = () =>
       Bun.spawnSync([
         process.execPath,
@@ -298,25 +385,57 @@ test("Annabelle upgrade checks catch flicker, slower rendering and mismatched in
       ]);
     const budget = () =>
       JSON.parse(readFileSync(join(dir, "budget.json"), "utf8"));
-    record("before");
-    record("annabelle");
+    recordSequence(dir, "before");
+    recordSequence(dir, "annabelle");
     expect(check().success).toBeTrue();
     // A one-level change on one pixel passes per-frame RMS but flips sign.
-    record("annabelle", { offset: 1 });
+    recordSequence(dir, "annabelle", { offset: 1 });
     expect(check().exitCode).toBe(1);
     const report = budget();
     expect(report.visualPass).toBeFalse();
     expect(report.preservation.deltaFrame).toBe(8);
-    record("annabelle", { ms: 11 });
+    recordSequence(dir, "annabelle", { ms: 11 });
     expect(check().exitCode).toBe(1);
     expect(budget().nativePass).toBeFalse();
     writeFileSync(framePath(join(dir, "annabelle"), 7, "png"), "substituted");
     expect(check().stderr.toString()).toContain("Frame checksum mismatch: 7");
-    record("annabelle", { input: "changed" });
+    recordSequence(dir, "annabelle", { input: "changed" });
     expect(check().stderr.toString()).toContain("identical shot inputs");
-    record("before", { engine: "Cycles" });
-    record("cycles", { engine: "Cycles" });
+    recordSequence(dir, "before", { engine: "Cycles" });
+    recordSequence(dir, "cycles", { engine: "Cycles" });
     expect(check().success).toBeTrue();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Cycles compares complete sequences with verified linear captures", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cycles-"));
+  try {
+    const shot = writeSequenceShot(dir);
+    for (const name of ["before", "cycles"]) {
+      recordSequence(dir, name, { engine: "Cycles" });
+      const folder = join(dir, name);
+      const receipt = JSON.parse(readFileSync(join(dir, name + ".json"), "utf8"));
+      const bytes = Buffer.alloc(40 * 40 * 16);
+      mkdirSync(join(folder, "linear"));
+      receipt.blender = "pin";
+      receipt.linearSha256 = [7, 8].map(frame => {
+        writeFileSync(join(folder, "linear", frame + ".rgba32f"), bytes);
+        return Bun.SHA256.hash(bytes, "hex");
+      });
+      writeFileSync(join(folder, "cycles.json"), JSON.stringify(receipt));
+    }
+    const compareFloats = () => compareCycles(join(dir, "before"), join(dir, "cycles"));
+    expect(compareFloats()).toMatchObject({ identical: 2, pass: true });
+    const frame = join(dir, "cycles/linear/8.rgba32f");
+    writeFileSync(frame, Buffer.alloc(4));
+    expect(compareFloats).toThrow("Invalid linear capture for frame 8");
+    writeFileSync(frame, Buffer.alloc(40 * 40 * 16, 1));
+    expect(compareFloats).toThrow("Invalid linear capture for frame 8");
+    writeFileSync(frame, Buffer.alloc(40 * 40 * 16));
+    writeFileSync(join(shot, "shot.json"), '{"start":7,"end":9}');
+    expect(compareFloats).toThrow("full shot range");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -2,10 +2,13 @@
 // Run on macOS from the repository root. Each run launches a fresh CLI and
 // publishes a complete new sequence. Do not overlap any of the timed runs.
 import {
+  captureTimings,
   checkInputs,
+  linearFrame,
   checkResult,
   pixels,
   readReceipt,
+  rendererHash,
   type Result,
 } from "./render-receipt.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,9 +19,13 @@ import { loadProject } from "../src/project.ts";
 const [root, reference, project, shot, ...args] = Bun.argv.slice(2);
 if (!root || !reference || !project || !shot)
   throw Error(
-    "Usage: bun engine/compare-renderers.ts OUT ORIGINAL_CLI PROJECT SHOT [--frame N] [eevee|annabelle|cycles|compare ...]",
+    "Usage: bun engine/compare-renderers.ts OUT ORIGINAL_CLI PROJECT SHOT [--linear] [--frame N] [eevee|annabelle|cycles|compare ...]",
   );
+const linear = args[0] === "--linear";
+if (linear) args.shift();
 const frame = args[0] === "--frame" ? args.splice(0, 2) : [];
+if (linear && (args.length !== 1 || args[0] !== "cycles"))
+  throw Error("--linear requires one Cycles validation build");
 const frameNumber = frame.length ? Number(frame[1]) : undefined;
 const output = resolve(root);
 mkdirSync(output, { recursive: true });
@@ -38,9 +45,9 @@ async function run(name: string) {
     pin.tag,
     "bin/Blender",
   );
-  const sha256 = () =>
-    new Bun.CryptoHasher("sha256").update(readFileSync(binary)).digest("hex");
-  const binarySha256 = sha256();
+  const binarySha256 = rendererHash(binary);
+  const capture = linear ? join(output, "linear") : undefined;
+  if (capture) mkdirSync(capture);
   // Snapshot outside the timed process. Keep the same package for both builds.
   const lib = loadProject(project!);
   const snapshot = inputSnapshot(lib.root);
@@ -67,7 +74,12 @@ async function run(name: string) {
   const child = Bun.spawn(["/usr/bin/time", "-l", ...command], {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, ASD3D_TRACE: "1", ASD3D_GPU_PROFILE: undefined },
+    env: {
+      ...process.env,
+      ASD3D_TRACE: "1",
+      ASD3D_GPU_PROFILE: undefined,
+      ASD3D_CYCLES_FLOAT_DIR: capture,
+    },
   });
   let log = "",
     workerMs = 0,
@@ -111,9 +123,12 @@ async function run(name: string) {
   const wallMs = performance.now() - start;
   snapshot.verify();
   writeFileSync(join(output, name + ".log"), log);
-  if (code || sha256() !== binarySha256)
+  if (code || rendererHash(binary) !== binarySha256)
     throw Error("Failed or changed executable " + log.slice(-2500));
   const result = JSON.parse(stdout)[0] as Result;
+  const captures = linear
+    ? captureTimings(log, result.timings.map((t) => t.frame))
+    : undefined;
   const pipeline = [
     ...log.matchAll(/^ASD3D_PIPELINE ([\d.]+) ([\d.]+) ([\d.]+)$/gm),
   ].map(([, graph, native, save], i) => ({
@@ -121,6 +136,7 @@ async function run(name: string) {
     graphMs: Number(graph),
     nativeMs: Number(native),
     saveMs: Number(save),
+    captureMs: captures?.[i],
   }));
   const order = [...log.matchAll(/^ASD3D_WORKER (\d+) /gm)].map((m) =>
     Number(m[1]),
@@ -171,6 +187,7 @@ async function run(name: string) {
     graphMs: pipeline.reduce((n, p) => n + p.graphMs, 0),
     nativeMs: pipeline.reduce((n, p) => n + p.nativeMs, 0),
     saveMs: pipeline.reduce((n, p) => n + p.saveMs, 0),
+    captureMs: captures?.reduce((sum, ms) => sum + ms, 0),
     publishMs: result.timings.reduce((n, t) => n + t.stages.publishMs, 0),
     prepareMs: result.timings.reduce((n, t) => n + t.stages.prepareMs, 0),
     nativeFirstMs: pipeline[0]!.nativeMs,
@@ -192,6 +209,9 @@ async function run(name: string) {
         binarySha256,
         blender: pin.commit,
         inputSha256: inputs.code,
+        linearSha256:
+          capture &&
+          result.timings.map(({ frame }) => linearFrame(capture, result, frame).sha256),
         summary,
         pipeline,
         result,

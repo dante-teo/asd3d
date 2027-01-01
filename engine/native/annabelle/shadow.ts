@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { edits } from "./edits.ts";
+import { edits } from "../edits.ts";
 
 // These two shaders are consumed unchanged. Our scheduling and SIMD
 // optimizations depend on behavior outside the patched source files.

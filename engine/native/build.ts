@@ -1,5 +1,7 @@
 import { protocol } from "./protocol.ts";
 import { lean } from "./lean.ts";
+import { edits } from "./edits.ts";
+import { cycles, cyclesBuild } from "./cycles.ts";
 import { latest, checkRelease } from "./releases.ts";
 import { buildFlow } from "./flow/build.ts";
 import { stage } from "./stage.ts";
@@ -64,6 +66,7 @@ if (action === "stage") {
   process.exit(0);
 }
 const dryRun = action === "overlay";
+const buildCycles = cyclesBuild(process.env.ASD3D_CYCLES_VALIDATION);
 if (!["overlay", "checkout", "sync", "build", "blender", "flow"].includes(action ?? ""))
   throw Error(
     "Use bun run engine check|upgrade|checkout|overlay|sync|build|blender|flow|stage",
@@ -195,21 +198,15 @@ patch("source/blender/render/intern/engine.cc", (s) => {
 patch("source/blender/render/intern/pipeline.cc", (source) => {
   const start = source.indexOf("void RE_RenderFrame(");
   const end = source.indexOf("\n}", start);
-  const replace = (text: string, from: string, to: string) => {
-    if (!text.includes(from)) throw Error("Render pipeline changed: " + from);
-    return text.replace(from, to);
-  };
-  let frame = source.slice(start, end);
-  frame = replace(
-    frame,
-    "RE_FreeGPUTextureCaches();",
-    `if (re != asd_sequence || !re->pipeline_depsgraph)
+  const frame = edits(source.slice(start, end), [
+    [
+      "RE_FreeGPUTextureCaches();",
+      `if (re != asd_sequence || !re->pipeline_depsgraph)
       RE_FreeGPUTextureCaches();`,
-  );
-  frame = replace(
-    frame,
-    "render_init_depsgraph(re);",
-    `const auto begin = std::chrono::steady_clock::now();
+    ],
+    [
+      "render_init_depsgraph(re);",
+      `const auto begin = std::chrono::steady_clock::now();
     if (re == asd_sequence && re->pipeline_depsgraph) {
       DEG_graph_build_for_render_pipeline(re->pipeline_depsgraph);
       render_update_depsgraph(re);
@@ -218,27 +215,26 @@ patch("source/blender/render/intern/pipeline.cc", (source) => {
     else
       render_init_depsgraph(re);
     const auto evaluated = std::chrono::steady_clock::now();`,
-  );
-  frame = replace(
-    frame,
-    "do_render_full_pipeline(re);",
-    `do_render_full_pipeline(re);
-    const auto rendered = std::chrono::steady_clock::now();`,
-  );
-  frame = replace(
-    frame,
-    "/* Keep after file save. */",
-    `if (getenv("ASD3D_TRACE")) {
+    ],
+    [
+      "do_render_full_pipeline(re);",
+      `do_render_full_pipeline(re);
+    const auto rendered = std::chrono::steady_clock::now();` +
+        buildCycles.capture,
+    ],
+    [
+      "/* Keep after file save. */",
+      `if (getenv("ASD3D_TRACE")) {
       using Ms = std::chrono::duration<double, std::milli>;
       printf("\\nASD3D_PIPELINE %.3f %.3f %.3f\\n", Ms(evaluated-begin).count(),
-             Ms(rendered-evaluated).count(), Ms(std::chrono::steady_clock::now()-rendered).count());
+             Ms(rendered-evaluated).count(), Ms(std::chrono::steady_clock::now()-${buildCycles.capture ? "save_begin" : "rendered"}).count());
     }`,
-  );
-  frame = replace(
-    frame,
-    "render_pipeline_free(re);",
-    "if (re != asd_sequence) render_pipeline_free(re);",
-  );
+    ],
+    [
+      "render_pipeline_free(re);",
+      "if (re != asd_sequence) render_pipeline_free(re);",
+    ],
+  ]);
   return (
     "#include <chrono>\n" +
     source.slice(0, start) +
@@ -282,6 +278,7 @@ patch("source/creator/CMakeLists.txt", (s) =>
     ),
 );
 lean(patch, pristine);
+if (buildCycles.optimize) cycles(patch);
 patch("intern/cycles/blender/device.cpp", (s) =>
   s.replace(
     /static void adjust_device_info_from_preferences[\s\S]*?(DeviceInfo blender_device_info[^{]*\{)[\s\S]*?CCL_NAMESPACE_END/,

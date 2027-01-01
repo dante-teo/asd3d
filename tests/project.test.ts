@@ -872,8 +872,18 @@ test("mesh validation rejects malformed numeric rows and unsafe indices", async 
     expect(() => validateNodes({ invalid } as unknown as Nodes)).toThrow();
 });
 
+test("Cycles validation builds share capture and isolate the performance overlay", async () => {
+  const { cyclesBuild } = await import("../engine/native/cycles.ts");
+  const original = cyclesBuild("reference");
+  expect(original.optimize).toBeFalse();
+  expect(original.capture).toContain("cycles-capture.inc");
+  expect(cyclesBuild("candidate")).toEqual({ ...original, optimize: true });
+  expect(cyclesBuild()).toEqual({ optimize: true, capture: "" });
+  expect(() => cyclesBuild("unknown")).toThrow("ASD3D_CYCLES_VALIDATION");
+});
+
 test("Annabelle rejects ambiguous hooks and unsafe shadow shader changes", async () => {
-  const { edits } = await import("../engine/native/annabelle/edits.ts");
+  const { edits } = await import("../engine/native/edits.ts");
   const { checkShadowShaders } = await import("../engine/native/annabelle/shadow.ts");
   for (const text of ["missing", "hook hook"])
     expect(() => edits(text, [["hook", "changed"]])).toThrow("hook");
