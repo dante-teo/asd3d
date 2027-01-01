@@ -22,9 +22,29 @@ asd3d inspect Film.asd3d --ref scene:studio --json
 ## Choose the production workflow
 
 - For reuse across projects read `asd3d skills assets`. Use `library --from SET.asd3d --name ID` to pin a snapshot. Add local overrides, then `pack --out COPY.asd3d`. Keep locked files unchanged.
-- On trusted sets run `asd3d bake Film.asd3d --scene studio --dry-run --json`. Check dynamic objects, missing coverage and double lighting. After a texture change or a new `bake: false` exclusion, [check which regions need rebaking](project.md#check-what-needs-rebaking). Run `--smart` with the same bake settings, then `render --baked`. For indirect lighting or simulation, see `asd3d skills baking`.
+- On trusted sets run `asd3d bake Film.asd3d --scene studio --dry-run --json`. Check dynamic objects, missing coverage and double lighting. After a texture change or a new `bake: false` exclusion, [check which regions need rebaking](project.md#check-what-needs-rebaking). Run `--smart` with the same bake settings, then [measure the result](#decide-whether-to-use-a-lighting-bake). For indirect lighting or simulation, see `asd3d skills baking`.
 - For shared inspection use `asd3d preview Film.asd3d --shot turn --interactive --json`. Add `--frame 12` to start the video there or to pin a still to that frame. Open the private loopback URL or use its relative `state` and `image` endpoints. See `asd3d skills delivery` for JSON controls. Stop the session after review.
 - Check `timings[].stages`, `timings[].incremental` and failure `diagnostic` in JSON. Use `--keep-frames` and `--resume` for deterministic video iterations.
+
+## Decide whether to use a lighting bake
+
+Run this from the directory containing the trusted starter project after baking `studio`. Choose a tolerance for the shot. Here `0.01` limits normalized RGBA root mean square error on each sampled image. The default is zero.
+
+```sh
+code=0
+asd3d benchmark Film.asd3d --shot turn --frames 1,24,48 --repeat 3 \
+  --compare-baked --threshold 0.01 --progress --json \
+  >turn-comparison.json 2>turn-progress.jsonl || code=$?
+case "$code" in
+  0) echo "Baked playback passed. Inspect highlights and shadows before using --baked." ;;
+  2) echo "Keep live lighting with --no-baked. Check turn-comparison.json." ;;
+  *) cat turn-progress.jsonl >&2; exit "$code" ;;
+esac
+```
+
+Both exit codes 0 and 2 produce a report. Check `faster` and `withinThreshold` separately. Use `differences` to locate the worst frame and compare `live.performance` with `baked.performance` to see where time changed. An error such as a stale bake needs investigation before a comparison is possible. The benchmark leaves the shot manifest unchanged.
+
+Read progress as it arrives with `tail -f turn-progress.jsonl` in another terminal. Each variant starts its own count. In this example each reports ten tiles, including one warmup, and contributes nine measured images. Wait for the process to exit before reading the final report. See [progress and exit codes](project.md#cli-results-and-errors).
 
 ## Verify before delivery
 

@@ -24,6 +24,7 @@ export interface Options {
   simCache?: boolean;
   verbose?: boolean;
   json?: boolean;
+  streamProgress?: boolean;
 }
 
 export function plan(
@@ -107,6 +108,7 @@ export type CacheSelection = {
 export type Analysis = {
   kind: "review" | "profile" | "lighting";
   regionBake?: {
+    id: string;
     sources: Record<string, string>;
     targets: string[];
     size: number;
@@ -139,6 +141,7 @@ export type JobInputs = Job &
   };
 type Renderer = ReturnType<typeof engine>;
 export type Work = JobInputs & {
+  streamProgress?: boolean;
   interactive?: boolean;
   progress?: { stage: string; frame?: number };
   work: string;
@@ -156,7 +159,9 @@ export function selectDevice(
   const { device, engine } = job.settings;
   const selected = device === "auto" ? available : device;
   if (engine === "annabelle" && selected !== "metal")
-    throw Error("Annabelle needs a Metal graphics device. No device is available.");
+    throw Error(
+      "Annabelle needs a Metal graphics device. No device is available.",
+    );
   if (selected === "metal" && available !== "metal")
     throw Error("Metal unavailable");
   return selected;
@@ -186,6 +191,7 @@ export function workerRequest(
     renderer,
     device: selectDevice(job, renderer.device),
     verbose: opts.verbose,
+    streamProgress: opts.streamProgress,
     resume: job.video && !!opts.resume,
   };
 }
@@ -205,7 +211,7 @@ export async function runJob(
     rmSync(done, { force: true });
     writeFileSync(input, JSON.stringify(request));
     try {
-      await run(workerCommand(input), job.root, !!opts.verbose, !!opts.json);
+      await run(workerCommand(input), job.root, opts);
     } catch (error) {
       if (await Bun.file(done).exists()) {
         const { diagnostic } = await Bun.file(done).json();

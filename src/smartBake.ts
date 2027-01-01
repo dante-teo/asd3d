@@ -176,6 +176,7 @@ export async function smartBake(
             kind: "lighting",
             frames: [job.start],
             regionBake: {
+              id: region,
               targets,
               size,
               samples,

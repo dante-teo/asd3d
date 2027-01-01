@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { compare, comparePixels, contactSheet } from "../src/images.ts";
 import { framePath, receiptFile } from "../src/cache.ts";
 import { overrides, receipts, verify } from "../src/delivery.ts";
+import { bakeVerdict, performanceSummary } from "../src/performance.ts";
 import { searchSkills } from "../src/skills.ts";
 import { blendClips, clip, type Pose } from "../runtime/asd3d.ts";
 import { transferWeights } from "../src/rig.ts";
@@ -319,4 +320,58 @@ test("Annabelle upgrade checks catch flicker, slower rendering and mismatched in
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("baked playback must be faster and every sample must meet the pixel budget", () => {
+  expect(bakeVerdict(10, 8, [0, 0.01], 0.01).pass).toBeTrue();
+  expect(bakeVerdict(10, 10, [0], 0).pass).toBeFalse();
+  expect(bakeVerdict(10, 12, [0], 0).faster).toBeFalse();
+  expect(bakeVerdict(10, 8, [0, 0.02, 0], 0.01)).toMatchObject({
+    faster: true,
+    worstRms: 0.02,
+    withinThreshold: false,
+    pass: false,
+  });
+});
+
+test("stage summaries count cache hits and exclude overlapping transport times", () => {
+  const report = performanceSummary([
+    {
+      frame: 3,
+      samples: 1,
+      reused: false,
+      elapsedMs: 9,
+      stages: { prepareMs: 4, renderMs: 5, roundtripMs: 9 },
+      incremental: { mode: "isolated", reason: "native-read" },
+    },
+    {
+      frame: 4,
+      samples: 1,
+      reused: true,
+      elapsedMs: 2,
+      stages: { verifyMs: 2 },
+      incremental: { mode: "cached" },
+    },
+  ]);
+  expect(report).toMatchObject({
+    dominantStage: "renderMs",
+    modes: { cached: 1, isolated: 1 },
+    reasons: { "native-read": 1 },
+    slowest: { frame: 3, elapsedMs: 9 },
+    stageTotalsMs: { verifyMs: 2, renderMs: 5 },
+  });
+});
+
+test("equal stage and frame times retain the first occurrence", () => {
+  const report = performanceSummary(
+    [5, 3].map((frame) => ({
+      frame,
+      samples: 1,
+      reused: false,
+      elapsedMs: 4,
+      stages: { renderMs: 2, prepareMs: 2 },
+    })),
+  );
+  expect(report.dominantStage).toBe("prepareMs");
+  expect(report.slowest?.frame).toBe(5);
 });

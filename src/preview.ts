@@ -15,6 +15,7 @@ import { comparePixels, contactSheet } from "./images.ts";
 import { plan, runJob, type Job, type Options, type Preview } from "./jobs.ts";
 import type { Library } from "./project.ts";
 import { timeline } from "./review.ts";
+import { bakeVerdict, mean, percentSaved, stats } from "./performance.ts";
 import type { Timing } from "./delivery.ts";
 
 type PreviewOptions = Options & {
@@ -26,6 +27,7 @@ type PreviewOptions = Options & {
   columns?: number;
   repeats?: number;
   hair?: boolean;
+  bakeThreshold?: number;
 };
 export function sizes(input: string) {
   return input.split(",").map((value) => {
@@ -74,8 +76,7 @@ function planTiles(job: Job, opts: PreviewOptions) {
   const tiles: Preview["tiles"] = [];
   if (opts.hair) {
     const view = { ...dimensions[0]!, frame: frames[0]!, camera: views[0] };
-    // Warm up once and reverse alternate passes to reduce ordering bias.
-    tiles.push({ ...view, density: 1 });
+    // Reverse alternate passes to reduce ordering bias.
     for (let i = 0; i < repeats; i++)
       for (const density of i % 2 ? densities.toReversed() : densities)
         tiles.push({ ...view, density });
@@ -86,24 +87,6 @@ function planTiles(job: Job, opts: PreviewOptions) {
           for (const frame of frames) tiles.push({ ...size, camera, frame });
   }
   return { frames, tiles };
-}
-
-function stats(timings: Timing[]) {
-  const samples = timings.map((t) => t.elapsedMs).sort((a, b) => a - b);
-  const middle = Math.floor(samples.length / 2);
-  return {
-    timings,
-    count: samples.length,
-    minMs: samples[0]!,
-    meanMs: mean(samples),
-    medianMs:
-      (samples[middle]! + samples[Math.floor((samples.length - 1) / 2)]!) / 2,
-    p95Ms: samples[Math.ceil(samples.length * 0.95) - 1]!,
-  };
-}
-
-function mean(values: number[]) {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 function publishSheet(
@@ -124,18 +107,15 @@ function hairReport(
   path: string,
   tiles: Preview["tiles"],
   timings: Timing[],
+  file: (index: number) => string,
 ) {
-  // Drop the warmup from both arrays. The first measured pass supplies the images.
-  const measured = timings.slice(1);
-  const views = tiles.slice(1);
-  const file = (index: number) => framePath(work, index + 1, "png");
   const results = densities.map((density, i) => {
-    const runs = measured
-      .filter((_, j) => views[j]!.density === density)
+    const runs = timings
+      .filter((_, j) => tiles[j]!.density === density)
       .map((t) => t.elapsedMs);
     return {
       density,
-      strands: measured[i]!.strands!,
+      strands: timings[i]!.strands!,
       runs,
       meanMs: mean(runs),
       rms: i === 0 ? 0 : comparePixels(file(0), file(i)).rms,
@@ -151,13 +131,11 @@ function hairReport(
     densities.length,
   );
   return {
-    ...stats(measured),
+    tiles,
     path,
-    warmupMs: timings[0]!.elapsedMs,
-    tiles: views,
     results: results.map((r) => ({
       ...r,
-      savedPercent: 100 * (1 - r.meanMs / results[0]!.meanMs),
+      savedPercent: percentSaved(results[0]!.meanMs, r.meanMs),
     })),
   };
 }
@@ -174,7 +152,13 @@ export async function preview(
   const job = plan(lib, shot, opts);
   const { frames, tiles } = planTiles(job, opts);
   const renderer = engine();
-  const caches = await loadBakes(lib, job, opts, renderer.commit);
+  const threshold = opts.bakeThreshold;
+  const caches = await loadBakes(
+    lib,
+    job,
+    threshold === undefined ? opts : { ...opts, baked: true },
+    renderer.commit,
+  );
   if (caches.simulation && !frames.every(Number.isInteger))
     throw Error("Simulation caches store integer frames");
   const dest = outputPath(lib.root, opts.out);
@@ -182,26 +166,78 @@ export async function preview(
   const out = realpathSync(dest);
   const { dir: work, close } = openWorkspace(out, lib.root);
   try {
-    const metadata = await runJob(
-      {
-        ...job,
-        ...caches,
-        format: "png",
-        video: false,
-        preview: { tiles, object: opts.object, region: opts.region },
-      },
-      work,
-      renderer,
-      opts,
-    );
-    const timings = metadata.timings as Timing[];
-    const summary = { shot: id, ...metadata };
+    // Comparisons reserve tile zero for startup. Keep the same index mapping
+    // for timing statistics and pixel comparisons in both benchmark modes.
+    const offset = opts.hair || threshold !== undefined ? 1 : 0;
+    const preview = {
+      tiles: offset ? [tiles[0]!, ...tiles] : tiles,
+      object: opts.object,
+      region: opts.region,
+    };
+    async function renderTiles(variant?: "live" | "baked") {
+      const dir = variant ? join(work, variant) : work;
+      if (variant) mkdirSync(dir);
+      const metadata = await runJob(
+        {
+          ...job,
+          ...caches,
+          lighting: variant === "live" ? undefined : caches.lighting,
+          format: "png",
+          video: false,
+          preview,
+        },
+        dir,
+        renderer,
+        opts,
+      );
+      const timings = metadata.timings as Timing[];
+      return {
+        report: {
+          ...metadata,
+          warmupMs: offset ? timings[0]!.elapsedMs : undefined,
+          ...stats(offset ? timings.slice(offset) : timings),
+        },
+        file: (index: number) => framePath(dir, index + offset, "png"),
+      };
+    }
+    if (threshold !== undefined) {
+      const { report: live, file: reference } = await renderTiles("live");
+      const { report: baked, file: candidate } = await renderTiles("baked");
+      const differences = tiles.map((tile, i) => {
+        const { rms, maximum, changed } = comparePixels(
+          reference(i),
+          candidate(i),
+        );
+        return { ...tile, rms, maximum, changed };
+      });
+      return {
+        shot: id,
+        engine: job.settings.engine,
+        live,
+        baked,
+        differences,
+        ...bakeVerdict(
+          live.meanMs,
+          baked.meanMs,
+          differences.map((d) => d.rms),
+          threshold,
+        ),
+      };
+    }
+    const { report, file } = await renderTiles();
+    const summary = { shot: id, ...report };
     if (opts.hair)
       return {
         ...summary,
-        ...hairReport(work, join(out, id + ".hair.png"), tiles, timings),
+        ...hairReport(
+          work,
+          join(out, id + ".hair.png"),
+          tiles,
+          report.timings,
+          file,
+        ),
       };
-    if (opts.repeats) return { ...summary, ...stats(timings), tiles };
+    if (opts.repeats) return { ...summary, tiles };
     const path = join(
       out,
       id + (revision ? "." + revision : "") + ".sheet.png",
@@ -210,7 +246,7 @@ export async function preview(
       work,
       path,
       tiles.map((t, i) => ({
-        file: framePath(work, i, "png"),
+        file: file(i),
         label:
           "F " +
           t.frame +
@@ -225,7 +261,6 @@ export async function preview(
     );
     return {
       ...summary,
-      ...stats(timings),
       ...sheet,
       tiles: tiles.map((tile, i) => ({ ...tile, rect: positions[i] })),
     };

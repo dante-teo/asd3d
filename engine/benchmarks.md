@@ -3,6 +3,31 @@
 These historical measurements and commands use older builds. See the [M1 Max measurements](annabelle-performance.md) for the current renderer and [Annabelle](annabelle.md) for the original quality comparisons.
 
 
+## Scene reuse in smart-baked previews on Metal
+
+On a 24-core Apple M1 Max GPU, reusing a validated scene reduced mean warm frame time by 18.9% in Annabelle and 23.5% in Cycles for Gallery's `close` shot. Both builds used the same smart bake. The baseline disabled only the new preview and benchmark reuse path. These figures measure the effect of reuse on this shot. For the separate question of whether to use a bake, see [live versus baked lighting](../docs/project.md#measure-a-lighting-bake-before-adopting-it).
+
+| Engine | Isolated frames | Reused scene | Compilation and preparation, isolated → reused | Changed pixels across five previews | Largest channel difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Annabelle | 202.3 ms | 164.0 ms | 26.66 → 0.65 ms | 0 | 0 |
+| Cycles | 1,262.6 ms | 966.2 ms | 26.69 → 0.82 ms | 283 | 1/255 |
+
+The native renderer was Blender 5.3.1. Gallery used its authored 960 × 540 resolution and 16 samples. Each engine ran the isolated build, the reuse build twice, then the isolated build again. Each invocation rendered 20 tiles. We excluded the first tile of each invocation, leaving 38 measured frames per engine and configuration. The means use `timings[].elapsedMs`, which includes worker and native work. The compilation and preparation column sums `compileMs` and `prepareMs`.
+
+To repeat the workload on a Metal Mac, use a fresh bake directory and the same bake for each run. Repeat the benchmark with `--engine cycles`.
+
+```sh
+project=examples/Gallery.asd3d
+bakes=$(mktemp -d)
+./asd3d bake "$project" --scene hall --smart --size 512 --samples 8 --device metal --out "$bakes" --json
+./asd3d benchmark "$project" --shot close --engine annabelle --device metal \
+  --bakes "$bakes" --baked --frames 1,12,24,36,48 --repeat 4 --json
+```
+
+The regular benchmark includes startup in `meanMs`. For this comparison, drop `timings[0]` from each report before averaging. Check `hardware` and `performance.modes`. Each reuse run recorded one rebuild and 19 incremental frames. The isolated build recorded 20 isolated frames. Reproducing the baseline requires a build with preview reuse disabled.
+
+For the pixel check, each build also rendered a contact sheet with `preview` using the same five frames, engine and bake, `--scale 100` and `--samples 16`. Comparing the sheets with `compare --threshold 0` passed for Annabelle. Cycles failed exact equality with normalized RGBA RMS 0.0000196. The measurements predate the progress reporting cleanup and cover sampled previews only.
+
 ## Smart lighting sequences
 
 Compared source CLI revision `52772a0` with the optimized worker on the same Apple M1 Max and staged Blender 5.3.1 executable. Times are elapsed seconds for whole CLI invocations, including worker startup. A cold bake uses an empty output folder. A warm bake repeats the command in that folder and verifies the existing files. A sequence run renders all frames to fresh PNGs with no resume hits. Single-run timings vary with machine load.

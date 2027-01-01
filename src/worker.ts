@@ -105,23 +105,33 @@ export async function worker(job: Work) {
 
 async function execute(job: Work) {
   job.progress = { stage: "load" };
-  const evaluate = await loadEntries(job);
-  const scratch = mkdtempSync(join(tmpdir(), "asd3d-frame-"));
-  const compile = compiler();
-  const context: Context = { job, evaluate, compile, scratch };
+  let context: Context | undefined;
+  const progress = job.streamProgress
+    ? startProgress(job, () => context?.session?.pid)
+    : undefined;
   try {
+    const evaluate = await loadEntries(job);
+    context = {
+      job,
+      evaluate,
+      scratch: mkdtempSync(join(tmpdir(), "asd3d-frame-")),
+      compile: compiler(),
+    };
     if (job.interactive) return await interactive(context);
     const result = !job.bake
-      ? await renderFrames(context)
+      ? await renderFrames(context, progress?.complete)
       : job.bake.kind === "simulation"
         ? await simulate(context)
         : await bakeCycles(context, job.bake);
     await context.session?.close();
     await Bun.write(join(job.work, "done.json"), JSON.stringify(result));
   } finally {
-    await context.session?.close(true);
-    compile.dispose();
-    rmSync(scratch, { recursive: true, force: true });
+    progress?.stop();
+    if (context) {
+      await context.session?.close(true);
+      context.compile.dispose();
+      rmSync(context.scratch, { recursive: true, force: true });
+    }
   }
 }
 
@@ -318,7 +328,77 @@ async function interactive(context: Context) {
   }
 }
 
-async function renderFrames(context: Context) {
+function frameCount(job: Work) {
+  return (
+    job.analysis?.frames.length ??
+    job.preview?.tiles.length ??
+    job.end - job.start + 1
+  );
+}
+
+function startProgress(job: Work, rendererPid: () => number | undefined) {
+  const total = frameCount(job);
+  const region = job.analysis?.regionBake;
+  const phase = region
+    ? "region"
+    : job.analysis
+      ? "scan"
+      : job.preview
+        ? "benchmark"
+        : "render";
+  const started = performance.now();
+  let completed = 0;
+  function emit(event: "progress" | "heartbeat", mode?: string) {
+    const elapsedMs = performance.now() - started;
+    process.send!({
+      event,
+      phase,
+      shot: job.shot.id,
+      region: region?.id,
+      baked: !!job.lighting,
+      frame: job.progress?.frame,
+      stage:
+        event === "heartbeat" || completed === 0
+          ? job.progress?.stage
+          : undefined,
+      mode,
+      completed,
+      total,
+      elapsedMs,
+      etaMs: completed ? (elapsedMs * (total - completed)) / completed : null,
+      workerRssBytes: process.memoryUsage().rss,
+      workerCpuMicros: process.cpuUsage(),
+      rendererPid: rendererPid(),
+    });
+  }
+  emit("progress");
+  const heartbeat = setInterval(() => emit("heartbeat"), 5000);
+  return {
+    complete(mode?: string) {
+      completed++;
+      emit("progress", mode);
+      if (completed === total) clearInterval(heartbeat);
+    },
+    stop: () => clearInterval(heartbeat),
+  };
+}
+
+// Resuming the generator marks a successful frame, including cache hits and scans.
+function* frameIndices(
+  total: number,
+  timings: Timing[],
+  complete?: (mode?: string) => void,
+) {
+  for (let index = 0; index < total; index++) {
+    yield index;
+    complete?.(timings.at(-1)?.incremental?.mode);
+  }
+}
+
+async function renderFrames(
+  context: Context,
+  complete?: (mode?: string) => void,
+) {
   const { job, compile, evaluate, scratch } = context;
   const {
     work,
@@ -342,8 +422,7 @@ async function renderFrames(context: Context) {
   const region = analysis?.regionBake;
   const scan =
     analysis?.kind === "lighting" && !region ? observations() : undefined;
-  const count =
-    analysis?.frames.length ?? preview?.tiles.length ?? job.end - job.start + 1;
+  const count = frameCount(job);
   const persistent =
     (job.interactive || count > 1) &&
     !analysis &&
@@ -355,11 +434,22 @@ async function renderFrames(context: Context) {
       ? smartSequence({ lighting }, job.inputs)
       : undefined;
   const staticLighting = smart ? undefined : lighting;
+  // A motion patch omits finish commands. Only retain a fixed render setup.
+  const fixedView =
+    !preview ||
+    (!preview.object &&
+      preview.tiles.every(
+        (tile, _, tiles) =>
+          tile.camera === tiles[0]!.camera &&
+          tile.width === tiles[0]!.width &&
+          tile.height === tiles[0]!.height &&
+          tile.density === undefined,
+      ));
   const allowMotion =
-    smart && count > 1 && !preview && !job.simulation && !job.interactive;
+    smart && count > 1 && fixedView && !job.simulation && !job.interactive;
   let bakedObjects: Atlas["objects"] | undefined;
 
-  for (let index = 0; index < count; index++) {
+  for (const index of frameIndices(count, timings, complete)) {
     const tile = preview?.tiles[index];
     const frame = analysis?.frames[index] ?? tile?.frame ?? job.start + index;
     const camera = tile?.camera ?? job.shot.camera;

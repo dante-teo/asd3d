@@ -370,6 +370,8 @@ Members match exact names and nested paths. Each region sees its own meshes, tra
 
 #### Diagnose scene reuse during playback
 
+To decide whether a lighting bake is worth using, [compare live and baked playback](#measure-a-lighting-bake-before-adopting-it) on representative frames. A reusable region means the existing bake is valid. Playback speed and image quality need separate checks.
+
 Render the whole shot in one invocation to keep compiled geometry and verified baked surfaces in memory across frames.
 
 ```sh
@@ -571,17 +573,29 @@ The copy owns its local files. Swap the two vectors in its move.ts or vary `para
 
 ## CLI results and errors
 
+Run `asd3d doctor --json` in the environment that launches the job. A sandbox can report only CPU access on a Metal-capable Mac. If the result is unexpected, compare `renderer.executable`, `renderer.device` and `renderer.engines` with the same command in Terminal. Use `--device metal` to require GPU execution and confirm `hardware` in the render report.
+
 With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or Annabelle) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
 
 In `timings[]`, `stages` reports milliseconds for evaluation, compilation, native preparation, rendering and publication. Cached frames report evaluation and verification. Serialization and native round trips overlap the native stages. `incremental.mode` distinguishes cold rebuilds, incremental changes, isolated scenes and cached PNGs. Check `reason`, `owner` when available and the submitted command count. For example, `native-read` needs a clean scene. Move read-only checks to review when practical. On a worker error, stderr JSON retains `error` and adds `diagnostic` with stage, shot, frame when known, scripts and a reproduction hint. Project stack locations include file, line and column when available. Validation errors may identify an object path instead.
 
-When scripting `review` or `compare` with `--json`, keep stdout even when the exit code is 2.
+Start with `performance.dominantStage` and `performance.slowest.frame`. Look up that frame in `timings` and check `incremental.reason` and `incremental.owner`. For example, a single `cold-start` is expected on a fresh sequence. Repeated `native-read` entries can explain high preparation time across the shot.
+
+`performance.stageTotalsMs` excludes overlapping serialization and round trips. `performance.modes` and `performance.reasons` count occurrences. Use a fresh run for speed comparisons since `cached` frames measure verification instead of rendering.
+
+For live feedback add `--progress --json` to render, benchmark or a scene bake with `--smart` or `--dry-run`. Read one JSON object per stderr line and keep stdout for the final result. Omit `--verbose`. A failure can end the stream with an error object.
+
+- Each worker emits its first `progress` event with `stage: "load"` before importing project modules. Subsequent `progress` events mark completed frames or tiles. The counts restart for each shot, benchmark variant and bake region. Check `phase`, `shot`, `baked` and `region`. Benchmark counts include warmup. Slow tasks also emit `heartbeat` with the current stage about every five seconds while the worker event loop is available.
+- `etaMs` starts at null and uses elapsed time per completed item for the remaining items in that worker. Encoding, final publication and subsequent workers are outside that estimate. Check the exit status for success.
+- `workerRssBytes` and cumulative `workerCpuMicros` (user and system) describe the Bun worker alone. Use `rendererPid` when present to monitor the native renderer separately.
+
+When scripting `review`, `benchmark --compare-baked` or `compare` with `--json`, keep stdout even when the exit code is 2.
 
 | Exit code | What to read |
 | --- | --- |
 | 0 | Read the report on stdout. Without a threshold, `compare` can succeed even when pixels differ. |
 | 1 | Read the `error` string on stderr. Omit `--verbose` to parse stderr as JSON. |
-| 2 | Read the report on stdout. A review check failed or had too few samples, or the image difference exceeded `--threshold`. |
+| 2 | Read the report on stdout. A review check failed or had too few samples, or the image difference exceeded `--threshold`. A bake comparison also returns 2 when baked playback is no faster. |
 
 A batch publishes each completed shot independently. If a later shot fails, earlier outputs remain on disk even though the command returns an error. Retry the failed shot by ID.
 
@@ -841,6 +855,26 @@ Preview uses the first, middle and last frames by default, at 25% and four sampl
 For a scene containing `strands`, run `asd3d benchmark Film.asd3d --shot turn --frame 12 --hair --repeat 2 --sizes 320x240 --samples 4 --json`. Use one frame, view and size. The worker warms up once and then renders 100%, 50% and 25% of the authored density, reversing order on alternate runs. The report lists `warmupMs` separately and excludes that frame from `count`, `timings` and the summary statistics. The sheet shows the first measured pass. The same seed keeps the smaller sets nested. Actual counts vary, especially for small grooms. Compare the sheet, mean milliseconds, percentage saved and normalized RMS difference from the first full-density render before editing your project.
 
 Benchmark defaults to the shot's resolution and samples. Repeated renders report elapsed milliseconds per frame, minimum, mean, median and p95. For a regular benchmark, the first timed frame includes native session startup. Compare runs with equal inputs and devices.
+
+#### Measure a lighting bake before adopting it
+
+Use `--compare-baked` to decide whether to adopt an existing lighting bake. It measures the difference between live and baked lighting. Both runs use incremental rendering where eligible, so their timing difference alone cannot tell you how much scene reuse saves.
+
+Test representative frames at the intended resolution and samples. This example uses the Gallery smart bake on a Metal device.
+
+```sh
+asd3d benchmark examples/Gallery.asd3d --shot close --frames 1,24,48 --repeat 3 --compare-baked --threshold 0.01 --progress --json
+```
+
+The benchmark runs live lighting first and the existing scene bake second, in separate workers with the same engine, device and tile plan. Each worker renders the first tile once to warm up. Both reports exclude that tile from statistics and list its time as `warmupMs`. Smart-baked previews and benchmarks can reuse a validated scene across independent motions with a single camera and size. Object isolation, hair comparisons and simulation playback skip this optimization.
+
+The comparison passes when baked playback has a lower mean frame time and normalized RGBA RMS stays at or below `--threshold` for every measured pair. The default is zero. Read `pass`, `faster`, `savedPercent`, `withinThreshold`, `worstRms` and per-tile `differences`. Exit 2 preserves the report. Missing or stale bakes are errors. The comparison leaves manifests and bake files unchanged.
+
+`savedPercent` measures the reduction in mean frame time relative to live lighting. Negative values indicate a slowdown. For example, a drop from 100 ms to 80 ms saves 20%. A 60-second bake would then take 3,000 rendered frames to recover its cost. Count all shots and rerenders that can share the bake.
+
+Each entry in `differences` includes the changed pixel count (`changed`) and the largest 8-bit channel difference (`maximum`). Only `rms` is checked against the pixel threshold. To inspect a suspect frame, render it twice with the same settings using `--no-baked` and `--baked` in separate output directories, then run `asd3d compare` with `--mode diff`.
+
+Small timing gains can reflect run order or machine load. Include bake cost in your decision for short jobs and inspect local highlights and shadows even when RMS passes. Use `render --baked` to opt in or `render --no-baked` to override a shot's lighting bake for one invocation. Simulation cache selection is independent.
 
 `asd3d compare` takes matching PNG or JPEG dimensions and supports `side`, `overlay` with `--opacity`, and `diff`. It reports changed pixels, maximum 8-bit channel error and normalized RGBA root mean square error. `--threshold 0` requires matching decoded 8-bit pixels. Exceeding the threshold returns 2 and publishes the visualization. Use file verification for byte-exact delivery checks.
 

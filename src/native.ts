@@ -441,6 +441,7 @@ export async function nativeSession(
   }
   const runFrame = frameRunner(send);
   return {
+    pid: proc.pid,
     async spatial() {
       let snapshot!: SceneSnapshot;
       await direct(

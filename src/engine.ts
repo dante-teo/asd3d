@@ -57,11 +57,17 @@ export function ffmpeg() {
 export async function run(
   cmd: string[],
   cwd: string,
-  verbose: boolean,
-  quiet = false,
+  {
+    verbose,
+    json,
+    streamProgress,
+  }: { verbose?: boolean; json?: boolean; streamProgress?: boolean },
 ) {
   const child = Bun.spawn(cmd, {
     cwd,
+    ipc: streamProgress
+      ? (message) => console.error(JSON.stringify(message))
+      : undefined,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -76,7 +82,7 @@ export async function run(
       tail = (tail + chunk).slice(-6000);
       const lines = (pending + chunk).split("\n");
       pending = lines.pop()!.slice(-500);
-      if (!verbose && !quiet)
+      if (!verbose && !json)
         for (const line of lines)
           if (line.startsWith("ASD3D ")) console.error(line);
     }

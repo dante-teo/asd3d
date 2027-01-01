@@ -6,7 +6,8 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
-import { deliver } from "./delivery.ts";
+import { performanceSummary } from "./performance.ts";
+import { deliver, type Timing } from "./delivery.ts";
 import { loadBakes } from "./bakes.ts";
 import { framePath, openWorkspace, outputPath } from "./cache.ts";
 import { version } from "../package.json";
@@ -129,7 +130,9 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
         if (!statSync(frame(i)).size) throw new Error("Empty frame " + i);
       if (!opts.sequence) {
         if (job.video)
-          await run(encode(job, encoder!, work), work, !!opts.verbose);
+          await run(encode(job, encoder!, work), work, {
+            verbose: opts.verbose,
+          });
         const staged = job.video ? join(work, "result.mp4") : frame(job.start);
         if (!statSync(staged).size) throw new Error("Empty render output");
         renameSync(staged, target);
@@ -153,6 +156,7 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
         frames: job.end - job.start + 1,
         ...job.settings,
         ...metadata,
+        performance: performanceSummary(metadata.timings as Timing[]),
         frameDirectory: job.video && opts.keepFrames ? work : undefined,
       });
     } catch (error) {

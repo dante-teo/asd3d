@@ -189,6 +189,8 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 | --- | --- |
 | 检查横屏和竖屏构图 | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
 | 在[共享预览](docs/project.md#share-an-interactive-session)中拖动时间轴并检查物体 | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
+| 从标准错误流读取[渲染进度和预计剩余时间](docs/project.md#cli-results-and-errors) | `asd3d render Film.asd3d --shot turn --progress --json` |
+| [对比已有的光照烘焙与实时光照](docs/workflow.md#decide-whether-to-use-a-lighting-bake)的速度和画质 | `asd3d benchmark Film.asd3d --shot turn --compare-baked --threshold 0.01 --json` |
 | 导出 16 位静帧 | `asd3d render Film.asd3d --shot poster --depth 16` |
 | 导出带序号的 PNG 序列供后期合成 | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | 导出无声 8 位 H.264 视频和完整性报告 | `asd3d render Film.asd3d --shot turn --manifest` |

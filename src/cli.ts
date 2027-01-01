@@ -47,7 +47,7 @@ asd3d ${version}   TypeScript 3D projects
   asd3d preview PROJECT.asd3d --shot ID [--frames 1,12,24] [--cameras main,top]
       [--sizes 480x270,270x480] [--object NAME] [--region x,y,w,h] [--columns N] [--watch]
   asd3d preview PROJECT.asd3d --shot ID --interactive [--port N] [--frame N]
-  asd3d benchmark PROJECT.asd3d --shot ID [--frames 1:3] [--repeat N] [--hair]
+  asd3d benchmark PROJECT.asd3d --shot ID [--frames 1:3] [--repeat N] [--hair | --compare-baked --threshold 0.01]
   asd3d compare REFERENCE IMAGE [--mode side|overlay|diff] [--opacity 0.5] [--threshold 0] [--out DIRECTORY]
   asd3d review PROJECT.asd3d --shot ID [--frames 1,2.5,5:12] [--subframes N]
       [--object NAME] [--camera NAME] [--at x,y] [--region x,y,w,h] [--ray x,y,z,dx,dy,dz]
@@ -78,11 +78,13 @@ Render options
   --engine ENGINE     cycles (default) or annabelle (Metal)
   --device DEVICE     auto (Metal if available), cpu or metal
   --baked             Reuse static Cycles scene lighting
+  --no-baked          Ignore shot lighting bakes for this invocation
   --sim-cache         Reuse a baked simulation for the shot
   --bakes DIRECTORY   Read bakes from here (default PROJECT.bakes/)
   --out DIRECTORY     Default: sibling PROJECT.renders/
   --keep-frames       Keep PNG frames after encoding
   --resume            Reuse verified frames with matching evaluated inputs
+  --progress          Stream frame progress as JSON lines on stderr with --json
   --verbose           Stream worker and FFmpeg output to stderr
 
 Use --json for machine-readable results. Only preview, benchmark, review, profile, bake or render trusted projects.
@@ -114,6 +116,8 @@ const flags = {
   port: { type: "string" },
   watch: { type: "boolean" },
   repeat: { type: "string" },
+  "compare-baked": { type: "boolean" },
+  progress: { type: "boolean" },
   hair: { type: "boolean" },
   frames: { type: "string" },
   subframes: { type: "string" },
@@ -126,6 +130,7 @@ const flags = {
   object: { type: "string" },
   pass: { type: "string" },
   size: { type: "string" },
+  "no-baked": { type: "boolean" },
   baked: { type: "boolean" },
   bakes: { type: "string" },
   "sim-cache": { type: "boolean" },
@@ -224,10 +229,10 @@ async function main(args: string[]) {
     );
   }
   if (!input) throw new Error("Missing argument. Run asd3d --help");
+  const fraction = z.coerce.number().min(0).max(1);
   if (cmd === "compare") {
     check(3, "mode", "out", "opacity", "threshold");
     const { compare } = await import("./images.ts");
-    const fraction = z.coerce.number().min(0).max(1);
     const result = compare(
       input,
       kind!,
@@ -311,17 +316,21 @@ async function main(args: string[]) {
   )
     throw new Error(`Unknown command: ${cmd}`);
   const lib = loadProject(input, { allowMissingRefs: cmd === "add" });
+  if (v.progress && (!v.json || v.verbose))
+    throw Error("--progress requires --json without --verbose");
   const jobOptions = () => ({
     out: v.out,
     verbose: v.verbose,
+    streamProgress: v.progress,
     json: v.json,
     frame: integer("frame", v.frame, 0, maxFrame),
     samples: integer("samples", v.samples, 1, maxSamples),
     device: z.enum(["auto", "cpu", "metal"]).optional().parse(v.device),
   });
+  if (v.baked && v["no-baked"]) throw Error("Choose --baked or --no-baked");
   const renderOptions = () => ({
     engine: renderEngine.optional().parse(v.engine),
-    baked: v.baked,
+    baked: v["no-baked"] ? false : v.baked,
     bakes: v.bakes,
     simCache: v["sim-cache"],
   });
@@ -332,6 +341,7 @@ async function main(args: string[]) {
     "engine",
     "device",
     "baked",
+    "no-baked",
     "sim-cache",
     "bakes",
   ] as const;
@@ -377,9 +387,17 @@ async function main(args: string[]) {
       "region",
       "samples",
       "scale",
-      ...(cmd === "preview" ? ["columns", "watch"] : ["repeat", "hair"]),
+      ...(cmd === "preview"
+        ? ["columns", "watch"]
+        : ["repeat", "hair", "progress", "compare-baked", "threshold"]),
     );
     const id = selectShot();
+    if (v["compare-baked"] && (v.hair || v.baked || v["no-baked"] || v.object))
+      throw Error(
+        "--compare-baked cannot be combined with --baked, --no-baked, --hair or --object",
+      );
+    if (v.threshold !== undefined && !v["compare-baked"])
+      throw Error("Benchmark --threshold requires --compare-baked");
     if (v.sizes && v.scale) throw Error("Choose --sizes or --scale");
     const { preview, watchPreview } = await import("./preview.ts");
     const common = jobOptions();
@@ -405,6 +423,9 @@ async function main(args: string[]) {
         (cmd === "preview" && !v.sizes ? 25 : undefined),
       samples: common.samples ?? (cmd === "preview" ? 4 : undefined),
       hair: v.hair,
+      bakeThreshold: v["compare-baked"]
+        ? fraction.parse(v.threshold ?? 0)
+        : undefined,
       repeats:
         cmd === "benchmark"
           ? (integer("repeat", v.repeat, 1, 100) ?? 3)
@@ -418,11 +439,16 @@ async function main(args: string[]) {
         opts,
         revision,
       );
+      if ("pass" in result && !result.pass) process.exitCode = 2;
       if (v.watch && v.json) console.log(JSON.stringify(result));
       else
         output(
           result,
-          cmd === "preview" && "path" in result ? result.path : undefined,
+          cmd === "preview" &&
+            "path" in result &&
+            typeof result.path === "string"
+            ? result.path
+            : undefined,
         );
     };
     return v.watch ? watchPreview(lib.root, run) : run();
@@ -481,6 +507,7 @@ async function main(args: string[]) {
       ...(v.scene
         ? [
             "device",
+            ...(v.smart || v["dry-run"] ? ["progress"] : []),
             "smart",
             "dry-run",
             "size",
@@ -577,6 +604,7 @@ async function main(args: string[]) {
     2,
     ...shotFlags,
     "all",
+    "progress",
     "out",
     "samples",
     "scale",

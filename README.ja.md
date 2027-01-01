@@ -189,6 +189,8 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 | --- | --- |
 | 横長と縦長の構図を確認 | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
 | [共有プレビュー](docs/project.md#share-an-interactive-session)でフレームを移動してオブジェクトを確認 | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
+| 標準エラー出力で[レンダリングの進捗と残り時間](docs/project.md#cli-results-and-errors)を確認 | `asd3d render Film.asd3d --shot turn --progress --json` |
+| [ベイク済みの照明とリアルタイム照明](docs/workflow.md#decide-whether-to-use-a-lighting-bake)の速度と画質を比較 | `asd3d benchmark Film.asd3d --shot turn --compare-baked --threshold 0.01 --json` |
 | 16 ビットの静止画を書き出す | `asd3d render Film.asd3d --shot poster --depth 16` |
 | 合成用に連番 PNG を書き出す | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | 音声なしの 8 ビット H.264 動画と整合性レポートを書き出す | `asd3d render Film.asd3d --shot turn --manifest` |

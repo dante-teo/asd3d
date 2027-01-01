@@ -189,6 +189,8 @@ In a new project created with `asd3d init Film.asd3d`, `Film.asd3d` holds the so
 | --- | --- |
 | Check landscape and portrait framing | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
 | Scrub and inspect objects in a [shared preview](docs/project.md#share-an-interactive-session) | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
+| Track [render progress and ETA](docs/project.md#cli-results-and-errors) on stderr | `asd3d render Film.asd3d --shot turn --progress --json` |
+| [Compare an existing lighting bake](docs/workflow.md#decide-whether-to-use-a-lighting-bake) with live lighting | `asd3d benchmark Film.asd3d --shot turn --compare-baked --threshold 0.01 --json` |
 | Export a 16-bit still | `asd3d render Film.asd3d --shot poster --depth 16` |
 | Send numbered PNGs to compositing | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | Export silent 8-bit H.264 with an integrity report | `asd3d render Film.asd3d --shot turn --manifest` |

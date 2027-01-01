@@ -8,6 +8,8 @@ Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --jso
 
 Run `asd3d skills` first for workflows and examples. Combine topics with `asd3d skills scenes shots` or search the embedded API with `asd3d skills --search WORDS --json`.
 
+Use `asd3d skills render delivery` for performance reports, progress events and lighting comparisons. With `--progress --json`, read stderr as JSON lines and stdout as the final report. Keep stdout on exit 2 from `benchmark --compare-baked`. Use `--no-baked` for live lighting without editing the shot.
+
 ## Start here
 
 - [Workflow guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/workflow.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.

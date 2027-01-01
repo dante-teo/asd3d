@@ -55,6 +55,54 @@ function fixture(
 }
 
 integration(
+  "progress covers slow and failed imports before any frame completes",
+  () => {
+    fixture(
+      'await Bun.sleep(5300); throw Error("setup failed"); export default {}',
+      (root) => {
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "src/cli.ts",
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--progress",
+            "--json",
+          ],
+          { timeout: 15000 },
+        );
+        expect(result.exitCode).toBe(1);
+        const events = result.stderr
+          .toString()
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(events[0]).toMatchObject({
+          event: "progress",
+          stage: "load",
+          completed: 0,
+          total: 3,
+          etaMs: null,
+        });
+        expect(events[1]).toMatchObject({
+          event: "heartbeat",
+          stage: "load",
+          completed: 0,
+          total: 3,
+        });
+        expect(events.at(-1)).toMatchObject({
+          diagnostic: { stage: "load", message: "setup failed" },
+        });
+        expect(events.filter((e) => e.event === "progress")).toHaveLength(1);
+      },
+    );
+  },
+  20000,
+);
+
+integration(
   "render graph queries use evaluated modifiers, subframes, masks and a directed camera",
   () => {
     fixture(
@@ -708,10 +756,7 @@ integration(
   40000,
 );
 
-integration(
-  "smart sequences retain live motion and recheck changed receivers before rendering",
-  () => {
-    const source = `
+const motionScene = `
       import {scene} from "../../asd3d.ts"
       const vertices=[[0,0,0],[1,0,0],[0,1,0]]
       export default scene(({frame,baked})=>{
@@ -723,6 +768,125 @@ integration(
           lamp:{light:[1,-3,3],power:200}
         }
       })`;
+
+integration(
+  "bake comparisons align progress, warmup, preview pixels and live fallback",
+  () => {
+    fixture(motionScene, (root) => {
+      cli(
+        "bake",
+        root,
+        "--scene",
+        "studio",
+        "--size",
+        "32",
+        "--samples",
+        "1",
+        "--smart",
+      );
+      const shotFile = join(root, "shots/turn/shot.json");
+      writeFileSync(
+        shotFile,
+        JSON.stringify({
+          ...JSON.parse(readFileSync(shotFile, "utf8")),
+          baked: true,
+        }),
+      );
+      const comparison = Bun.spawnSync([
+        process.execPath,
+        "src/cli.ts",
+        "benchmark",
+        root,
+        "--shot",
+        "turn",
+        "--compare-baked",
+        "--repeat",
+        "1",
+        "--progress",
+        "--json",
+      ]);
+      const report = JSON.parse(comparison.stdout.toString());
+      expect(comparison.exitCode).toBe(report.pass ? 0 : 2);
+      expect(report.live.lightmap).toBeUndefined();
+      expect(report.baked.lightmap).toBeDefined();
+      expect(report.pass).toBe(report.faster && report.withinThreshold);
+      expect(report.live.count).toBe(3);
+      expect(report.baked.count).toBe(3);
+      expect(report.baked.performance.modes).toEqual({ incremental: 3 });
+      expect(report.baked.warmupMs).toBeGreaterThan(0);
+      expect(report.differences.map((d: any) => d.frame)).toEqual([3, 4, 5]);
+      const events = comparison.stderr
+        .toString()
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((e) => e.event === "progress");
+      for (const baked of [false, true]) {
+        const arm = events.filter((e) => e.baked === baked);
+        expect(arm.map((e) => e.completed)).toEqual([0, 1, 2, 3, 4]);
+        expect(arm[0].etaMs).toBeNull();
+        expect(arm.at(-1)).toMatchObject({ total: 4, etaMs: 0, frame: 5 });
+        expect(arm.at(-1).workerRssBytes).toBeGreaterThan(0);
+      }
+      const argsPreview = [
+        "preview",
+        root,
+        "--shot",
+        "turn",
+        "--sizes",
+        "96x64",
+        "--device",
+        "cpu",
+      ];
+      const sheet = cli(...argsPreview, "--frames", "3,4,5");
+      const pixels = PNG.sync.read(readFileSync(sheet.path));
+      expect(sheet.performance.modes.incremental).toBe(2);
+      for (const { frame, rect } of sheet.tiles) {
+        const single = cli(...argsPreview, "--frame", String(frame));
+        const reference = PNG.sync.read(readFileSync(single.path));
+        const tile = new PNG({ width: rect.width, height: rect.height });
+        PNG.bitblt(pixels, tile, rect.x, rect.y, rect.width, rect.height, 0, 0);
+        expect(tile.data.equals(reference.data)).toBeTrue();
+      }
+
+      const mixed = cli(
+        "benchmark",
+        root,
+        "--shot",
+        "turn",
+        "--sizes",
+        "96x64,64x96",
+        "--repeat",
+        "1",
+      );
+      expect(mixed.performance.modes).toEqual({ isolated: 6 });
+      writeFileSync(
+        join(root, "scenes/studio/setup.ts"),
+        motionScene.replace("power:200", "power:300"),
+      );
+      expect(() =>
+        cli("render", root, "--shot", "turn", "--frame", "3"),
+      ).toThrow("Stale lighting bake");
+      const fallback = cli(
+        "render",
+        root,
+        "--shot",
+        "turn",
+        "--frame",
+        "3",
+        "--no-baked",
+      );
+      expect(fallback[0].lightmap).toBeUndefined();
+      expect(JSON.parse(readFileSync(shotFile, "utf8")).baked).toBeTrue();
+    });
+  },
+  60000,
+);
+
+integration(
+  "smart sequences retain live motion and recheck changed receivers before rendering",
+  () => {
+    const source = motionScene;
     fixture(source, (root) => {
       const args = [
         "bake",
