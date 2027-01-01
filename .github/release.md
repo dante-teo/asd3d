@@ -1,12 +1,14 @@
-asd3d 0.2.1 speeds up smart lighting scans, repeat bakes and baked animation rendering. Existing projects keep the same commands and file format.
+asd3d 0.3.0 introduces Annabelle, a Metal renderer for Apple silicon built on Blender’s EEVEE rendering pipeline. Cycles remains the default renderer.
+
+## Breaking change for EEVEE projects
+
+Change `--engine eevee` to `--engine annabelle`. In project defaults and shot JSON, replace `"engine": "eevee"` with `"engine": "annabelle"`. Update TypeScript checks on `ctx.engine` and scripts that read the engine name from render results. The old CLI and project value is no longer accepted. Native Blender callbacks still use `scene.eevee` and `BLENDER_EEVEE`.
 
 ## What changed
 
-- Shots with independent motion can reuse compiled geometry and validated baked surfaces across frames. Render the whole shot with `--baked --sequence` to take advantage of reuse.
-- Native callbacks that move an object through a shader reference run in isolation so their overrides survive pose updates.
-- Use `asd3d skills baking` to interpret `timings[].incremental.mode` and check which lighting regions need rebaking.
-
-In a 231-frame Cycles CPU test at 10% scale and one sample, elapsed time fell from 66.27 to 8.39 seconds. All 375 frames across four validation sequences matched the previous release pixel for pixel. See the [benchmark settings and results](https://github.com/dante-teo/asd3d/blob/v0.2.1/engine/benchmarks.md#smart-lighting-sequences).
+- Annabelle traces indirect lighting and reflections against evaluated meshes, including geometry outside the camera view. It respects separate diffuse and glossy visibility settings.
+- Animation renders can reuse unchanged Metal acceleration structures and decoded textures. Native RGB frame validation checks gamma and transparency metadata before replacing a verified frame.
+- The [M1 Max benchmarks](https://github.com/dante-teo/asd3d/blob/v0.3.0/engine/annabelle-performance.md) report native and end-to-end timing separately, including the latest Gallery comparison and remaining performance and image-quality limitations.
 
 ## Upgrade with Homebrew
 
@@ -36,6 +38,6 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.
 
-[Project guide](https://github.com/dante-teo/asd3d/blob/v0.2.1/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.2.1/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.2.1/engine/README.md)
+[Project guide](https://github.com/dante-teo/asd3d/blob/v0.3.0/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.3.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.3.0/engine/README.md)
 
 The Blender source archive contains the pinned upstream Git tree with Git LFS pointers. Use the source build instructions to fetch the pinned libraries and apply the asd3d overlay.
