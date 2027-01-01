@@ -114,6 +114,7 @@ set_target_properties(asd_manta PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL
       "-B",
       build,
       "-DCMAKE_BUILD_TYPE=Release",
+      "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0",
     ],
     ["ninja", "-C", build, "-j", process.env.JOBS ?? "7", "-k", "6"],
   ]) {

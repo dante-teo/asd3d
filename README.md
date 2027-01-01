@@ -25,6 +25,22 @@ export default shot(({ t }) => ({
 
 ## Start
 
+### Homebrew on Apple silicon
+
+The Homebrew package includes the standalone CLI, Bun runtime and native renderer. Homebrew installs FFmpeg alongside them.
+
+```sh
+brew install dante-teo/tap/asd3d
+asd3d doctor
+asd3d init Film.asd3d
+asd3d validate Film.asd3d
+asd3d render Film.asd3d --shot poster --scale 25 --samples 2
+```
+
+Open `Film.renders/poster.png` to check the result. Use `asd3d` in place of `./asd3d` in the source examples below. If you also have a development install, run `"$(brew --prefix asd3d)/bin/asd3d" doctor` to check the Homebrew copy.
+
+### Build from source
+
 Building the engine requires Apple silicon, macOS, Xcode with a current macOS SDK, Bun, CMake, Ninja, Git and Git LFS. Follow [engine setup](engine/README.md) for the pinned native build. FFmpeg with libx264 is needed for movies and the full doctor check. Set `ASD3D_FFMPEG` to override the executable.
 
 ```sh
