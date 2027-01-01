@@ -64,6 +64,21 @@ For portable textured models prefer self-contained GLB. glTF supports uncompress
 
 For OBJ, include `vt` coordinates and reference them in the faces. The model loader preserves OBJ’s bottom-left UV origin and converts glTF’s top-left origin automatically. Leave the image upright. OBJ materials are not imported. To apply a texture, declare both assets in `uses` and supply a material override such as `{ model: "lamp", material: { texture: "brass" } }`. For custom shaders use a material’s `nodes` graph.
 
+### Shared libraries and local overrides
+
+To share a set, put the reusable resources in another format 2 package. Import a local snapshot and refer to its IDs as usual.
+
+```sh
+asd3d library Film.asd3d --from Sets.asd3d --name sets --json
+asd3d inspect Film.asd3d --ref scene:room --json
+asd3d add Film.asd3d shot wide --scene room
+asd3d pack Film.asd3d --out Delivery.asd3d
+```
+
+The import retains relative helper paths, assets, scenes, scripts and the library's own asd3d.ts under `libraries/sets/source`. Shots, project defaults and agent settings stay local. Use a dedicated library package, as other files in it may be copied too. Keep imports inside that tree. Import libraries individually. Nested library locks are unsupported.
+
+Commit the snapshot and `libraries/sets/lock.json` together. The SHA-256 revision pins the contents. Inspection and validation check the lock without evaluating TypeScript. To take a new revision, repeat the library command with `--update`. Local changes belong in normal resource folders. For example, `asd3d add Film.asd3d asset lamp my-lamp.glb` overrides the imported `asset:lamp`. The same rule applies to scripts and scenes. Two libraries providing the same ID need a local override to disambiguate. Inspect reports the selected paths and overrides. Direct relative imports still resolve relative to the original file. Prefer declared `uses`, `use()` and `asset()` for overridable dependencies. Pack copies the validated production, including its locks and overrides, into a new, self-contained directory. Neither import nor pack runs project code.
+
 ## Scenes
 
 Default-export `scene({...})` for static content or `scene(({ t }) => ({...}))` for a function of time. Keys are stable, nonempty object names. Reserve dots for nested paths. Keep shared objects in the scene and variations in shots. A scene needs a camera. World and lights are optional.
@@ -315,6 +330,45 @@ Set `"baked": true` in each shot manifest or pass `--baked`. In the shot script,
 - The bake excludes cameras, volumes, fluid domains, point clouds and shot-only objects. A native callback with `bake: true` can modify the set before the bake. Inside it check `task === "lighting"` for changes that should run only once. The default leaves callbacks out of the lighting bake. Active rigid bodies, cloth, soft bodies and animated model clips stay live by default. Use a declarative material graph for a shader that must contribute to the bake. Size the set for the shot. A huge ground plane consumes most of the texture.
 - Re-bake after changing fixed geometry, materials, lights or the world. Requested missing or mismatched bakes fail. During playback check `lightmap` and `hardware` in `--json`. A shared lightmap path confirms that two shots used the same map.
 
+### Smart lighting across shots
+
+```sh
+asd3d bake examples/Gallery.asd3d --scene hall --dry-run --size 512 --samples 8 --json
+asd3d bake examples/Gallery.asd3d --scene hall --smart --size 512 --samples 8 --json
+asd3d render examples/Gallery.asd3d --shot wide --baked --json
+```
+
+Both bake commands execute trusted project code. Dry run writes no bake files. Smart mode scans each integer frame of every shot using the scene, including patches. A scene without shots gets one sample at frame 1. It evaluates in the render context on Cycles, reads native geometry after callbacks and checks world transforms, parents, constraint targets, material changes, appearances and disappearances. Keep object names stable and scene construction deterministic. Changing native socket values and typed material graphs count as animation. Arbitrary native effects, external inputs and between-frame motion may escape sampling. Mark such subjects `bake: false`. Animated environments require live lighting.
+
+Each worker keeps one baseline per object. The scene report merges shot summaries and preserves the first observed change in evaluation order. Read `objects[].classification`, `eligible`, `reason` and the first observed `changedShot` and `changedAt`. Check `diagnostics` for missing coverage, stale lightmaps and possible double lighting. These describe the state before the run. Check the reported materials for an existing lighting texture or emission pass. With indirect maps, live Cycles bounce can duplicate the contribution. Use EEVEE for indirect playback. Smart mode produces combined maps only. Keep the original scene bake workflow for indirect maps or lighting-specific callbacks.
+
+One region includes the whole static scene by default. Use `bakeRegions` in scene.json to declare separate receivers and their lighting dependencies. For example, two isolated rooms can share an exterior courtyard.
+
+```json
+{
+  "id": "set",
+  "script": "setup.ts",
+  "bakeRegions": {
+    "west": { "members": ["westRoom"], "dependsOn": ["court"] },
+    "east": { "members": ["eastRoom"], "dependsOn": ["court"] },
+    "court": { "members": ["courtyard"] }
+  }
+}
+```
+
+Members match exact names and nested paths. Each region sees its own meshes, transitive dependencies, unassigned meshes, static lights and world. Unassigned meshes receive lighting from the full static set. Declare both directions when regions exchange light. Omitting a dependency also excludes its shadows and reflections. The Gallery example shows two-way dependencies. Playback checks the evaluated scene before applying cached surfaces, so each frame needs a fresh native scene.
+
+#### Check what needs rebaking
+
+After a timeline, material or dependency edit, repeat the dry run with the same device, size and sample count as the intended bake. Read each entry in `regions` before running `--smart` again.
+
+- `targets` lists the meshes that receive the map. `include` lists the objects that contribute to it.
+- `action: "reuse"` keeps the verified EXR and mesh files. `action: "bake"` schedules a rebuild. The new index is published only after all changed regions succeed.
+
+For native image and environment texture nodes, declare the asset in `uses` and load it through `asset("paintmap")`. Replacing the file at the same path changes its fingerprint. In the example above, changing a texture used only by `westRoom` leaves `east` and `court` reusable. Changing the shared courtyard affects all three regions.
+
+If a previously baked mesh must stay live, set `bake: false` on the node or the native callback that creates it. A dry run reports `stale-lightmap` for the old receiver. If `render --baked` reports `Stale lighting bake at NAME`, rerun the smart bake to update coverage before retrying playback.
+
 ### Bake a texture
 
 Use `--object` with a scene to bake a single map. Use the full object name, including its groups. The mesh needs UVs. This writes a separate EXR and leaves the lighting index untouched. Read `path` from the JSON result.
@@ -350,7 +404,7 @@ Use `--sim-cache` or set `"simCache": true` in the shot. It can be combined with
 
 **When to bake again** — Run `asd3d bake Film.asd3d --shot ID` after changing timing, extending the shot or editing a simulation input. This includes objects referenced by modifiers and constraints, even through other objects. For example, if a cached mesh uses `COPY_LOCATION` to follow `rig.tip`, moving either the tip or its parent changes the cached pose. Re-bake the whole shot if playback reports `Stale simulation bake`.
 
-You can usually reframe a camera or edit lights and material colors without repeating the solve. A camera used as a constraint target counts as an input. If a native reference cannot be matched to a named object, the cache checks the wider scene. Replacing a declared asset file, including a texture, also invalidates the bake.
+You can usually reframe a camera or edit lights and material colors without repeating the solve. A camera used as a constraint target counts as an input. If a native reference cannot be matched to a named object, the cache checks the wider scene. New simulation bakes track asset IDs in the simulation inputs. A texture used only for shading can change independently. Native simulation callbacks conservatively depend on all declared assets. Older indexes retain their original checks.
 
 Use `cache: true` on any mesh to store its evaluated geometry and world transform, including changes from native modifiers or keyframes. Skip recreating these changes during playback with `if (simCache) return` inside the native callback. Baked static colliders still affect live rigid bodies and cloth. A cached pose stores the resulting mesh, so rig controls and modifier stacks stay in the source scene. Re-bake when changing callback code or inputs it captures.
 
@@ -492,6 +546,8 @@ The copy owns its local files. Swap the two vectors in its move.ts or vary `para
 
 With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or EEVEE) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
 
+In `timings[]`, `stages` reports milliseconds for evaluation, compilation, native preparation, rendering and publication. Cached frames report evaluation and verification. Serialization and native round trips overlap the native stages. `incremental.mode` distinguishes cold rebuilds, incremental changes, isolated scenes and cached PNGs. Check `reason`, `owner` when available and the submitted command count. For example, `native-read` needs a clean scene. Move read-only checks to review when practical. On a worker error, stderr JSON retains `error` and adds `diagnostic` with stage, shot, frame when known, scripts and a reproduction hint. Project stack locations include file, line and column when available. Validation errors may identify an object path instead.
+
 When scripting `review` or `compare` with `--json`, keep stdout even when the exit code is 2.
 
 | Exit code | What to read |
@@ -512,7 +568,7 @@ asd3d render Film.asd3d --shot pan --out ./drafts --scale 50 --samples 4 --resum
 
 The hidden folder `drafts/.pan-<hash>.frames/` holds numbered PNGs. A normal successful render removes them. To retain the sequence after encoding, add `--keep-frames`. Both flags apply to video renders. A single-frame preview writes a separate PNG and leaves the sequence alone.
 
-The frame directory name incorporates a digest of the project's files, CLI implementation, render plan and engine identity. This deliberately invalidates frames when even unrelated package files change. Only use `--resume` for deterministic, independent frames. Use fixed seeds and pre-bake simulations when needed. The digest cannot track undeclared external inputs, hardware changes or code that changes the project during a render. Resume checks the dimensions, bit depth and SHA-256 receipt of each decoded PNG. Omit `--resume` for a fresh render.
+Cache directories separate incompatible settings, CLI builds, bake generations and engines. Resume still evaluates TypeScript. Each receipt checks the evaluated nodes, relevant assets and actual sample count for that frame. Changes confined to an unrelated shot or another sample override can preserve prior PNGs. Native callbacks can capture extra values, so their frames also depend on the declared resource closure and shared helpers. Only use `--resume` for deterministic, independent frames. Use fixed seeds and pre-bake simulations when needed. The digest cannot track undeclared external inputs, hardware changes or code that changes the project during a render. Resume checks the dimensions, bit depth and SHA-256 receipt of each decoded PNG. Omit `--resume` for a fresh render.
 
 Each video job takes an exclusive lock. After a hard process kill, verify no render is still running before removing a stale lock identified by the CLI. Normal failures release it.
 
@@ -626,7 +682,7 @@ This evaluates five times in order, from 1.1 through 1.5. The explicit 1.3 and t
 
 ### Profiling a scene
 
-Profile lists evaluated triangles per mesh, hair density, top-level shader node and texture counts, material users and reasons for inclusion in or exclusion from static lighting. Compare multiple frames to spot changing geometry. Eligibility reflects the sampled scene, so mark moving objects explicitly.
+Profile lists evaluated triangles per mesh, hair density, top-level shader node and texture counts, material users and reasons for inclusion in or exclusion from static lighting. Compare multiple frames to spot changing geometry. Eligibility reflects the sampled scene. Use the smart lighting dry run for a full timeline decision.
 
 ### Camera direction
 
@@ -722,6 +778,26 @@ export const measurements: Measurements = {
 Review calls each requested function once per sampled frame in range, after camera direction. Return a finite number. Without limits the report tracks extrema. The manifest contains only a name and limits. Inspection and validation never import the module.
 
 ## Preview and delivery
+
+### Share an interactive session
+
+Run `asd3d preview Film.asd3d --shot turn --interactive --json` on a trusted production. Open the printed private loopback URL in a browser. Scrub the timeline, select an object or click a pixel for bounds and materials. All clients on this computer see the same frame and selection. The session keeps the Bun worker and native renderer alive between scrubs. Editing source files reloads the worker and refreshes the current frame. A bad edit leaves the last good image visible. Stop with Ctrl-C.
+
+For a video, `--frame 12` opens at frame 12 and keeps the full shot range available for scrubbing.
+
+```sh
+asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json
+```
+
+For a still, `--frame 12` overrides the shot's configured frame. The preview stays at frame 12 as you edit the scene.
+
+```sh
+asd3d preview Film.asd3d --shot poster --interactive --frame 12 --json
+```
+
+Agents can use the same URL as a base including its trailing slash. GET `state` for the revision, timeline, object list and inspection. Use `start` and `end` as the scrub limits. For a still, both equal `frame`. GET `image` for the PNG. POST JSON to `state` with `Content-Type: application/json`. For example, send `{"frame":12,"object":"ring"}` or `{"at":[120,68]}` using top-left pixels. A camera name selects a view and `{"camera":null}` restores the shot view. Requests are serialized. Use `--port N` for a fixed port and keep the random session path private.
+
+### Contact sheets and benchmarks
 
 Only run these production commands on trusted projects. Each preview or benchmark uses an isolated worker for the shot. Use `--json` for tile placement, device and timing data.
 

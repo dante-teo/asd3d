@@ -4,7 +4,7 @@
   <p><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
   <p><strong>セットは一度組むだけ。キャンペーン全体を TypeScript で撮影。</strong></p>
   <p>Apple シリコン搭載 Mac で Blender の Cycles と EEVEE を使って 3D 静止画やアニメーションを制作できるオープンソースの TypeScript CLI です。</p>
-  <p><a href="#はじめてのレンダリング">クイックスタート</a> · <a href="#ショットリスト">Eclipse 制作例</a> · <a href="#ai-エージェント">AI エージェント</a> · <a href="docs/project.md">プロジェクトガイド（英語）</a> · <a href="#よくある質問">よくある質問</a> · <a href="skills/asd3d/SKILL.md">エージェント用スキル</a></p>
+  <p><a href="#はじめてのレンダリング">クイックスタート</a> · <a href="#ショットリスト">Eclipse 制作例</a> · <a href="#ai-エージェント">AI エージェント</a> · <a href="docs/project.md">プロジェクトガイド（英語）</a> · <a href="#よくある質問">よくある質問</a> · <a href="docs/workflow.md">作業ガイド</a></p>
 </div>
 
 [![Eclipse。青い波状の金属と金の糸、火花が黒い球体を取り巻く](docs/images/eclipse.jpg)](examples/Eclipse.asd3d)
@@ -151,7 +151,7 @@ asd3d preview examples/Eclipse.asd3d --shot alternate --frames 1,24,48 --sizes 4
 
 ## AI エージェント
 
-コーディングエージェント向けに、編集手順を [asd3d スキル](skills/asd3d/SKILL.md)にまとめています。API、制作例、ビルド手順を探すには [llms.txt](llms.txt) の索引を利用できます。
+コーディングエージェント向けに、編集手順を [asd3d 作業ガイド](docs/workflow.md)にまとめています。API、制作例、ビルド手順を探すには [llms.txt](llms.txt) の索引を利用できます。
 
 ショットの作業を依頼するときは、変更してよい範囲と確認方法を明示します。
 
@@ -188,6 +188,7 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 | 目的 | コマンド |
 | --- | --- |
 | 横長と縦長の構図を確認 | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
+| [共有プレビュー](docs/project.md#share-an-interactive-session)でフレームを移動してオブジェクトを確認 | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
 | 16 ビットの静止画を書き出す | `asd3d render Film.asd3d --shot poster --depth 16` |
 | 合成用に連番 PNG を書き出す | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | 音声なしの 8 ビット H.264 動画と整合性レポートを書き出す | `asd3d render Film.asd3d --shot turn --manifest` |
@@ -240,6 +241,7 @@ asd3d doctor
 bun run check
 bun run test
 bun run test:render
+bun run test:live
 bun run test:metal
 ```
 

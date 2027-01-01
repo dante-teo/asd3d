@@ -1,14 +1,6 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { lightmapPath, outputPath } from "./cache.ts";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
+import { lightmapPath } from "./cache.ts";
 import { type Library } from "./project.ts";
 import { engine } from "./engine.ts";
 import {
@@ -19,35 +11,9 @@ import {
   type CacheSelection,
   type BakeRequest,
 } from "./jobs.ts";
-import type { Atlas } from "./lighting.ts";
+import { bakeAssets, dependenciesFor, fingerprint } from "./inputs.ts";
+import { bakeIndex } from "./bakeIndex.ts";
 
-const directory = (root: string, out?: string) =>
-  outputPath(root, out ?? root.replace(/\.asd3d$/, ".bakes"));
-async function inputs(lib: Library, target: string) {
-  const digest = new Bun.CryptoHasher("sha256");
-  const assets = lib
-    .closure(target)
-    .filter((ref) => ref.startsWith("asset:"))
-    .map((ref) => dirname(lib.get(ref).file) + "/");
-  for (const file of [...lib.entries].sort()) {
-    if (
-      file.endsWith(".ts") ||
-      !assets.some((folder) => file.startsWith(folder))
-    )
-      continue;
-    digest.update(file);
-    for await (const data of Bun.file(join(lib.root, file)).stream())
-      digest.update(data);
-  }
-  return digest.digest("hex");
-}
-type Index = {
-  version: 1;
-  commit: string;
-  directory: string;
-  assets: string;
-  atlas?: Atlas;
-};
 export async function loadBakes(
   lib: Library,
   job: Job,
@@ -58,26 +24,42 @@ export async function loadBakes(
   const lighting = opts.baked ?? job.shot.baked;
   const simulation = opts.simCache ?? job.shot.simCache;
   if (!lighting && !simulation) return selected;
-  const root = directory(lib.root, opts.bakes);
 
   for (const [name, on] of [
     [job.shot.scene, lighting],
     ["shot:" + job.shot.id, simulation],
   ] as const) {
     if (!on) continue;
-    const key = name.replace(":", "-");
-    const assets = await inputs(lib, name);
-    const file = join(root, key + ".json");
-    if (!existsSync(file))
+    const index = bakeIndex(lib.root, name, opts.bakes);
+    const { root } = index;
+    const entry = index.read();
+    if (!entry)
       throw Error("Missing bake for " + name + ". Run asd3d bake first.");
-    const entry = JSON.parse(readFileSync(file, "utf8")) as Index;
-    if (
-      entry.version !== 1 ||
-      entry.commit !== commit ||
-      entry.assets !== assets ||
-      !entry.directory?.startsWith(key + "-") ||
-      basename(entry.directory) !== entry.directory
-    )
+    if (entry.smart) {
+      const scene = lib.get(name);
+
+      if (
+        entry.commit !== commit ||
+        scene.kind !== "scene" ||
+        fingerprint(scene.data.bakeRegions ?? {}) !== entry.smart.layout ||
+        !entry.smart.regions.length ||
+        entry.smart.regions.some((r) => !index.valid(r))
+      )
+        throw Error(
+          "Stale or missing lightmap. Run bake --scene " +
+            name.slice(6) +
+            " --smart.",
+        );
+      selected.lighting = {
+        directory: root,
+        atlas: entry.atlas,
+        smart: entry.smart,
+      };
+      selected.inputs = await dependenciesFor(lib, "shot:" + job.shot.id);
+      continue;
+    }
+    const assets = await bakeAssets(lib, name, entry.assetIds);
+    if (entry.commit !== commit || entry.assets !== assets)
       throw Error(
         "Stale or invalid bake for " + name + ". Run asd3d bake again.",
       );
@@ -118,18 +100,13 @@ export async function bake(
     sceneOnly,
   );
   const renderer = engine();
-  const root = directory(lib.root, opts.out);
+  const index = bakeIndex(lib.root, target.ref, opts.out);
+  const { root, prefix: key } = index;
   mkdirSync(root, { recursive: true });
-  const key = target.ref.replace(":", "-");
-  const file = join(root, key + ".json");
-  if (request.kind !== "texture" && existsSync(file)) {
-    const old = JSON.parse(readFileSync(file, "utf8"));
-    if (old.version !== 1 || !old.directory?.startsWith(key + "-"))
-      throw Error("Unrecognized bake index " + file);
-  }
+  if (request.kind !== "texture") index.read();
   const work = mkdtempSync(join(root, key + "-"));
   try {
-    const { atlas, ...result } = await runJob(
+    const { atlas, assetIds, ...result } = await runJob(
       { ...job, bake: request },
       work,
       renderer,
@@ -147,15 +124,14 @@ export async function bake(
     }
     if (request.kind === "lighting" && !atlas)
       throw Error("Missing lighting atlas");
-    const entry: Index = {
+    index.publish({
       version: 1,
       directory: basename(work),
-      assets: await inputs(lib, target.ref),
+      assetIds,
+      assets: await bakeAssets(lib, target.ref, assetIds),
       commit: renderer.commit,
       atlas,
-    };
-    writeFileSync(join(work, "index.json"), JSON.stringify(entry));
-    renameSync(join(work, "index.json"), file);
+    });
     return { target: target.ref, kind: request.kind, path: work, ...result };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });

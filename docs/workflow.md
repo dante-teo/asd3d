@@ -1,11 +1,8 @@
----
-name: asd3d
-description: Create, edit, inspect or render .asd3d projects with the asd3d TypeScript CLI. Use for asd3d product stills, camera animation, scene reuse and shot review on Apple silicon Macs.
----
-
 # Work with asd3d
 
 Use the installed `asd3d` CLI or `./asd3d` from a prepared source checkout. Check `asd3d doctor --json` for the selected native renderer, devices and FFmpeg. The Homebrew formula is `dante-teo/tap/asd3d`. Cycles supports CPU or Metal. EEVEE requires Metal.
+
+Run `asd3d skills` first. Read related topics together with `asd3d skills scenes shots` or find helpers with `asd3d skills --search orbit`.
 
 ## Find the smallest edit
 
@@ -21,6 +18,13 @@ asd3d inspect Film.asd3d --ref scene:studio --json
 - For another take, use `asd3d add Film.asd3d shot alternate --from turn`. Edit the copy's script or manifest. Keep shot-specific changes out of the shared scene.
 - Put metadata in JSON and geometry, lighting and camera motion in TypeScript. Use the package's own `asd3d.ts`. Keep object names stable. Describe each frame independently using normalized `t` or elapsed `seconds` so isolated frames and resumed video agree.
 - Look up individual helpers with `asd3d skills --search orbit --json` or manifest fields with `asd3d schema shot`. Run `asd3d skills` for the offline topic list.
+
+## Choose the production workflow
+
+- For reuse across projects read `asd3d skills assets`. Use `library --from SET.asd3d --name ID` to pin a snapshot. Add local overrides, then `pack --out COPY.asd3d`. Keep locked files unchanged.
+- On trusted sets run `asd3d bake Film.asd3d --scene studio --dry-run --json`. Check dynamic objects, missing coverage and double lighting. After a texture change or a new `bake: false` exclusion, [check which regions need rebaking](project.md#check-what-needs-rebaking). Run `--smart` with the same bake settings, then `render --baked`. For indirect lighting or simulation, see `asd3d skills baking`.
+- For shared inspection use `asd3d preview Film.asd3d --shot turn --interactive --json`. Add `--frame 12` to start the video there or to pin a still to that frame. Open the private loopback URL or use its relative `state` and `image` endpoints. See `asd3d skills delivery` for JSON controls. Stop the session after review.
+- Check `timings[].stages`, `timings[].incremental` and failure `diagnostic` in JSON. Use `--keep-frames` and `--resume` for deterministic video iterations.
 
 ## Verify before delivery
 
@@ -41,4 +45,4 @@ asd3d render Film.asd3d --shot turn --manifest
 asd3d verify Film.renders/turn.mp4.json
 ```
 
-Video is silent H.264. Use `--sequence --depth 16` for numbered 16-bit PNGs instead. To resume an interrupted video, repeat the unchanged render command with `--resume`. Report the output path, checks run and any unverified frames.
+Video is silent H.264. Use `--sequence --depth 16` for numbered 16-bit PNGs instead. To resume an interrupted video, repeat the render command with `--resume`. Report the output path, checks run and any unverified frames.

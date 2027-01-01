@@ -1,6 +1,6 @@
 # asd3d development
 
-For work on a 3D production, see the [asd3d agent skill](skills/asd3d/SKILL.md) and the package's own AGENTS.md. [llms.txt](llms.txt) indexes the public documentation and examples.
+Run `./asd3d skills` first for production guidance. Read the package’s AGENTS.md and use the actual project IDs. Read related topics together, for example `./asd3d skills scenes shots`. [llms.txt](llms.txt) indexes the public documentation and examples.
 
 Use Bun exclusively for the TypeScript CLI, dependency management, scripts, tests and builds. Use `bun install --frozen-lockfile` for setup and `bunx --bun` for one-off tools. Keep `bun.lock` in version control. The executable `./asd3d` points at the source entry point. `bun run build` writes the Bun bundle in `dist`.
 

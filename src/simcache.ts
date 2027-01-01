@@ -48,7 +48,7 @@ export const hasDynamics = (n: Node) =>
 
 // Only simulation inputs affect reuse. Camera, surface and light edits can
 // be made after the solve. Hash the time as well as the authored parameters.
-function describe(nodes: Nodes, ctx: Frame) {
+function describe(nodes: Nodes, ctx: Frame, asset?: (id?: string) => void) {
   const digest = new Bun.CryptoHasher("sha256").update(
     JSON.stringify([ctx.frame, ctx.seconds, ctx.fps]),
   );
@@ -70,6 +70,7 @@ function describe(nodes: Nodes, ctx: Frame) {
         visit(group, name + ".", [...parents, transform]);
       } else if ("native" in n) {
         // The callback may depend on per-frame state outside the declared nodes.
+        asset?.();
         native.update(String(ctx.frame));
         digest.update(JSON.stringify([name, n.native.toString()]));
       } else if ("fluid" in n) {
@@ -119,6 +120,7 @@ function describe(nodes: Nodes, ctx: Frame) {
       values.time = n.time ?? ctx.seconds;
     const input = JSON.stringify([name, parents, values], (_, value) => {
       if (typeof value?.ref === "string") inputs.add(value.ref);
+      if (typeof value === "string") asset?.(value);
       return value;
     });
     digest.update(input);
@@ -197,9 +199,10 @@ export function recordFrame(
   nodes: Nodes,
   ctx: Frame,
   solve: (name: string, n: Fluid, t: number) => Sample,
+  asset?: (id?: string) => void,
 ) {
   const file = join(root, String(ctx.frame));
-  const { fluids, targets, key, nativeKey } = describe(nodes, ctx);
+  const { fluids, targets, key, nativeKey } = describe(nodes, ctx, asset);
   const frame: RecordData = { key, fluids: Object.create(null), meshes: [] };
   for (const [name, node] of fluids) {
     const sample = solve(name, node, ctx.seconds);

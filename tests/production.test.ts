@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -513,4 +514,196 @@ integration(
     );
   },
   60000,
+);
+
+integration(
+  "smart lighting scans every shot, traces native meshes and constraints and only rebakes affected regions",
+  () => {
+    const source = `
+    import {scene,ref} from "../../asd3d.ts"
+    export default scene(({frame,asset})=>({
+      main:{camera:[0,-8,2]},
+      floor:{plane:8,at:[0,0,-1],material:"#557744"},
+      wall:{box:1,at:[2,0,0]},
+      moving:{group:{nest:{group:{actor:{box:.2}}}},at:[frame===4?1:0,0,0]},
+      follows:{box:.3,constraints:{copy:{type:"COPY_LOCATION",target:ref('data.objects["moving.nest.actor"]')}}},
+      nativePaint:{box:.2,at:[-2,0,0],material:"#1293ac"},
+      paint:{sphere:.4,material:frame===4?"#ff0000":"#0000ff"},
+      key:{light:[1,-3,3],power:200},
+      skip:{bake:false,native:b=>{b.op("mesh.primitive_cube_add",{size:.15});b.set("active",{name:"keepLive"})}},
+      create:{native:b=>{
+        b.call("data.images.load",{filepath:asset("paintmap")},"testImage")
+        b.call('data.objects["floor"].active_material.node_tree.nodes.new',{type:"ShaderNodeTexImage"},"testTex")
+        b.set("testTex",{image:ref("testImage")})
+        const mat='data.objects["nativePaint"].active_material'
+        b.set(mat,{name:"Baked lighting"})
+        b.set(mat+'.node_tree.nodes["Principled BSDF"].inputs["Roughness"]',{default_value:frame===4?.75:.25})
+        b.op("mesh.primitive_cube_add",{size:.4,location:[-1,0,0]})
+        b.set("active",{name:"prop"})
+        b.op("mesh.primitive_cube_add",{size:.3,location:[0,0,frame===4?1:0]})
+        b.set("active",{name:"jump"})
+      }}
+    }))`;
+    fixture(source, (root, dir) => {
+      writeFileSync(
+        join(root, "scenes/studio/scene.json"),
+        JSON.stringify({
+          id: "studio",
+          script: "setup.ts",
+          uses: ["asset:paintmap"],
+          bakeRegions: {
+            west: { members: ["floor", "prop"] },
+            east: { members: ["wall"] },
+          },
+        }),
+      );
+      const args = [
+        "bake",
+        root,
+        "--scene",
+        "studio",
+        "--size",
+        "32",
+        "--samples",
+        "1",
+      ];
+      const folder = join(root, "assets/paintmap");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        join(folder, "asset.json"),
+        JSON.stringify({ id: "paintmap", source: "paint.png" }),
+      );
+      function texture(value: number) {
+        const png = new PNG({ width: 2, height: 2 });
+        png.data.fill(value);
+        writeFileSync(join(folder, "paint.png"), PNG.sync.write(png));
+      }
+      texture(255);
+      const dry = cli(...args, "--dry-run");
+      expect(dry.frames).toBe(4);
+      expect(existsSync(join(dir, "Tests.bakes"))).toBeFalse();
+      const byName = Object.fromEntries(
+        dry.objects.map((o: any) => [o.name, o]),
+      );
+      for (const name of ["jump", "moving.nest.actor", "follows", "paint"])
+        expect(byName[name].classification).toBe("dynamic");
+      expect(byName.keepLive.eligible).toBeFalse();
+      expect(byName.paint.reason).toBe("animated material");
+      expect(byName.nativePaint.reason).toBe("animated material");
+      expect(dry.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "double-lighting",
+          object: "nativePaint",
+        }),
+      );
+      expect(byName.prop).toMatchObject({ eligible: true, native: true });
+      expect(
+        dry.diagnostics.some((d: any) => d.code === "missing-coverage"),
+      ).toBeTrue();
+      const first = cli(...args, "--smart");
+      expect(first.lightmaps.length).toBe(2);
+      const picture = [
+        "render",
+        root,
+        "--shot",
+        "turn",
+        "--frame",
+        "4",
+        "--baked",
+      ];
+      expect(cli(...picture)[0].lightmaps).toEqual(first.lightmaps);
+      texture(128);
+      expect(() => cli(...picture)).toThrow("Stale lighting bake at floor");
+      const changed = cli(...args, "--dry-run");
+      expect(changed.regions.find((r: any) => r.id === "west").action).toBe(
+        "bake",
+      );
+      expect(changed.regions.find((r: any) => r.id === "east").action).toBe(
+        "reuse",
+      );
+      texture(255);
+      writeFileSync(
+        join(root, "scenes/studio/setup.ts"),
+        source.replace("create:{native:", "create:{bake:false,native:"),
+      );
+      expect(() => cli(...picture)).toThrow("Stale lighting bake at prop");
+      writeFileSync(
+        join(root, "scenes/studio/setup.ts"),
+        source.replace("#557744", "#cc8899"),
+      );
+      expect(() => cli(...picture)).toThrow("Stale lighting bake");
+      const next = cli(...args, "--smart");
+      expect(next.regions.find((r: any) => r.id === "west").action).toBe(
+        "bake",
+      );
+      expect(next.regions.find((r: any) => r.id === "east").action).toBe(
+        "reuse",
+      );
+      writeFileSync(next.lightmaps[0], "corrupt");
+      expect(
+        cli(...args, "--dry-run").diagnostics.some(
+          (d: any) => d.code === "stale-lightmap",
+        ),
+      ).toBeTrue();
+    });
+  },
+  60000,
+);
+
+integration(
+  "resume compares evaluated dependencies and reports native fallbacks and source locations",
+  () => {
+    const source = `export default ({frame})=>({
+    block:{box:frame===4?1:2},main:{camera:[0,-6,2]}
+  })`;
+    fixture(source, (root) => {
+      const args = [
+        "render",
+        root,
+        "--shot",
+        "turn",
+        "--sequence",
+        "--keep-frames",
+      ];
+      const first = cli(...args)[0];
+      expect(first.timings[1].incremental.mode).toBe("incremental");
+      expect(first.timings[0].stages.renderMs).toBeGreaterThan(0);
+      const file = join(root, "scenes/studio/setup.ts");
+      writeFileSync(file, source.replace("?1:2", "?3:2"));
+      writeFileSync(join(root, "shots/poster/unused.ts"), "throw Error()");
+      expect(
+        cli(...args, "--resume")[0].timings.map((t: any) => t.reused),
+      ).toEqual([true, false, true]);
+      expect(
+        cli(...args, "--resume", "--sample-overrides", "5=2")[0].timings.map(
+          (t: any) => t.reused,
+        ),
+      ).toEqual([true, true, false]);
+      writeFileSync(
+        file,
+        source.replace(
+          "block:",
+          "read:{native:async b=>{await b.get('scene.frame_current')}}, block:",
+        ),
+      );
+      expect(cli(...args)[0].timings[1].incremental.reason).toBe("native-read");
+      writeFileSync(
+        file,
+        "export default ()=>{\n  throw Error('missing prop')\n}",
+      );
+      const result = Bun.spawnSync([
+        process.execPath,
+        "src/cli.ts",
+        ...args,
+        "--json",
+      ]);
+      expect(JSON.parse(result.stderr.toString()).diagnostic).toMatchObject({
+        frame: 3,
+        stage: "evaluate",
+        file: "scenes/studio/setup.ts",
+        line: 2,
+      });
+    });
+  },
+  40000,
 );

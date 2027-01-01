@@ -100,7 +100,8 @@ export function add(
       "Invalid ID. Use 1–80 lowercase letters, digits, underscores or hyphens, starting with a letter or digit.",
     );
   const ref = kind + ":" + name;
-  if (lib.resources.has(ref)) throw new Error(`Already exists: ${ref}`);
+  if (lib.resources.has(ref) && !lib.get(ref).file.startsWith("libraries/"))
+    throw new Error(`Already exists: ${ref}`);
   const dir = join(lib.root, kind + "s", name);
   const manifest = join(dir, kind + ".json");
   let data;

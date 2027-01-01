@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { readLibraries } from "./libraryLock.ts";
 import type { ZodType } from "zod";
 import {
   schemas,
@@ -92,13 +93,28 @@ export function loadProject(
   const entries = new Set(files(root));
   const project = read(root, "project.json", schemas.project);
   const resources = new Map<string, Resource>();
-  for (const file of entries) {
-    const match = /^(asset|scene|shot|script)s\/(?:.+\/)?\1\.json$/.exec(file);
+  const libraries = readLibraries(root, entries);
+  const overrides = new Map<string, string[]>();
+  // Local declarations shadow the same IDs in any pinned snapshot.
+  for (const file of [...entries].sort(
+    (a, b) =>
+      Number(a.startsWith("libraries/")) - Number(b.startsWith("libraries/")),
+  )) {
+    const library = libraries.find((l) => file.startsWith(l.prefix));
+    const pathInPackage = library ? file.slice(library.prefix.length) : file;
+    const match = /^(asset|scene|shot|script)s\/(?:.+\/)?\1\.json$/.exec(
+      pathInPackage,
+    );
+    if (library && match?.[1] === "shot") continue;
     if (!match) continue;
     const kind = match[1] as Kind;
     const data = read<Resource["data"]>(root, file, schemas[kind]);
     const ref = kind + ":" + data.id;
     const prev = resources.get(ref);
+    if (prev && library && !prev.file.startsWith("libraries/")) {
+      overrides.set(ref, [...(overrides.get(ref) ?? []), file]);
+      continue;
+    }
     if (prev)
       throw new Error(`${file}: duplicate ${ref} (also in ${prev.file})`);
     const r = { kind, ref, file, data } as Resource;
@@ -144,7 +160,16 @@ export function loadProject(
     done.add(ref);
   }
   for (const ref of resources.keys()) validate(ref);
-  return { root, project, resources, get, closure, entries };
+  return {
+    root,
+    project,
+    resources,
+    get,
+    closure,
+    entries,
+    libraries,
+    overrides,
+  };
 }
 
 export type Library = ReturnType<typeof loadProject>;
@@ -154,6 +179,8 @@ export function inspect(lib: Library, ref?: string) {
   if (!ref)
     return {
       project: lib.project,
+      libraries: lib.libraries,
+      overrides: Object.fromEntries(lib.overrides),
       resources: resources.map((r) => ({
         ref: r.ref,
         file: r.file,
@@ -167,6 +194,7 @@ export function inspect(lib: Library, ref?: string) {
   const r = lib.get(ref);
   return {
     ...r,
+    overrides: lib.overrides.get(r.ref),
     ...(r.kind === "shot"
       ? { settings: settingsFor(lib.project, r.data) }
       : {}),

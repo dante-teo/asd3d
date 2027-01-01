@@ -59,27 +59,29 @@ function pngDigest(file: string, { width, height, depth }: PngSpec) {
 // ignored. A PNG without a matching receipt must be rendered again.
 export function receipts(work: string, resume: boolean, spec: PngSpec) {
   const path = join(work, receiptFile);
-  const hashes = new Map<number, string>();
+  const hashes = new Map<number, { hash: string; key?: string }>();
   if (resume && lstatSync(path, { throwIfNoEntry: false })) {
     for (const line of readFileSync(path, "utf8").split("\n")) {
-      const match = /^(\d+) ([0-9a-f]{64})$/.exec(line);
-      if (match) hashes.set(Number(match[1]), match[2]!);
+      const match = /^(\d+) ([0-9a-f]{64})(?: ([0-9a-f]{64}))?$/.exec(line);
+      if (match)
+        hashes.set(Number(match[1]), { hash: match[2]!, key: match[3] });
     }
   } else writeFileSync(path, "");
   return {
-    reuse(frame: number, file: string) {
-      const hash = hashes.get(frame);
-      if (!hash) return;
+    reuse(frame: number, file: string, key?: string) {
+      const entry = hashes.get(frame);
+      if (!entry || entry.key !== key) return;
+      const { hash } = entry;
       try {
         if (hash === pngDigest(file, spec)) return hash;
       } catch {
         /* A missing or corrupt frame is recoverable. */
       }
     },
-    publish(frame: number, temp: string, file: string) {
+    publish(frame: number, temp: string, file: string, key?: string) {
       const hash = pngDigest(temp, spec);
       renameSync(temp, file);
-      appendFileSync(path, "\n" + frame + " " + hash);
+      appendFileSync(path, "\n" + frame + " " + hash + (key ? " " + key : ""));
       return hash;
     },
   };
@@ -91,6 +93,16 @@ const timing = z.object({
   samples: z.int().positive(),
   elapsedMs: z.number().nonnegative(),
   reused: z.boolean(),
+  stages: z.record(z.string(), z.number().nonnegative()).optional(),
+  incremental: z
+    .object({
+      mode: z.string(),
+      reason: z.string().optional(),
+      owner: z.string().optional(),
+      submitted: z.number().optional(),
+      total: z.number().optional(),
+    })
+    .optional(),
   sha256: hash.optional(),
 });
 const manifest = z.object({

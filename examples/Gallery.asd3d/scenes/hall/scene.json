@@ -1,4 +1,8 @@
 {
   "id": "hall",
-  "script": "setup.ts"
+  "script": "setup.ts",
+  "bakeRegions": {
+    "display": { "members": ["plinth", "rim", "base"], "dependsOn": ["walls"] },
+    "walls": { "members": ["backdrop", "fins"], "dependsOn": ["display"] }
+  }
 }

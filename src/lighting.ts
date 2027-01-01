@@ -26,7 +26,15 @@ export type Atlas = {
   sources: Record<string, string>;
   objects: FrozenMesh[];
 };
-export type LightCache = { directory: string; atlas: Atlas };
+export type Region = {
+  id: string;
+  directory: string;
+  key: string;
+  digest: string;
+  objects: FrozenMesh[];
+};
+export type Smart = { regions: Region[]; dynamic: string[]; layout: string };
+export type LightCache = { directory: string; atlas: Atlas; smart?: Smart };
 const layer = "asd3d Lighting";
 const meshFile = (directory: string, i: number) => join(directory, i + ".mesh");
 function signature(node: Node, parents: unknown[]) {

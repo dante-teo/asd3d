@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>asd3d · Live preview</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      height: 100dvh;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      background: #14171c;
+      color: #e1e5ec;
+      font: 15px system-ui;
+    }
+    header,
+    footer {
+      padding: 18px 4vw;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      background: #20242b;
+    }
+    strong {
+      color: #88efc2;
+    }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(290px, 24vw);
+      overflow: auto;
+    }
+    figure {
+      margin: 0;
+      min-height: 0;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      container-type: size;
+    }
+    img {
+      max-width: 100%;
+      max-height: 100cqh;
+      width: 100%;
+      height: auto;
+      object-fit: contain;
+      cursor: crosshair;
+    }
+    aside {
+      overflow: auto;
+      padding: 24px;
+      border-left: 1px solid #343b46;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 12px;
+    }
+    input {
+      flex: 1;
+      accent-color: #88efc2;
+    }
+    select {
+      width: 100%;
+      padding: 8px;
+      color: inherit;
+      background: #20242b;
+    }
+    #status {
+      margin-left: auto;
+      color: #aab7ca;
+    }
+    #error {
+      color: #ffbd92;
+    }
+    dl {
+      font-size: 14px;
+    }
+    dt {
+      font-size: 12px;
+      margin-top: 20px;
+      color: #aab7ca;
+    }
+    dd {
+      margin: 4px 0;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
+    details {
+      margin-top: 24px;
+      color: #aab7ca;
+    }
+    summary {
+      cursor: pointer;
+    }
+    #number {
+      min-width: 4ch;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 700px) {
+      main {
+        display: block;
+      }
+      figure {
+        height: 45vh;
+        padding: 12px;
+      }
+      aside {
+        padding: 16px;
+      }
+    }
+  </style>
+  <header>
+    <strong>asd3d</strong><span id="title"></span
+    ><span id="status">Connecting…</span>
+  </header>
+  <main>
+    <figure><img alt="Shared render" id="image" /></figure>
+    <aside>
+      <label>Inspect object<select id="objects"></select></label>
+      <dl id="metrics"></dl>
+      <details id="raw">
+        <summary>Full inspection</summary>
+        <pre id="details"></pre>
+      </details>
+      <pre id="error"></pre>
+    </aside>
+  </main>
+  <footer>
+    Frame <output id="number"></output
+    ><input aria-label="Frame" id="frame" type="range" />
+  </footer>
+  <script>
+    const byId = (id) => document.getElementById(id),
+      slider = byId("frame"),
+      image = byId("image"),
+      menu = byId("objects");
+    let revision = 0,
+      busy = false,
+      pending;
+    function show(s) {
+      if (!s.revision || revision >= s.revision) return;
+      revision = s.revision;
+      byId("error").textContent = s.error || "";
+      byId("title").textContent = s.shot;
+      byId("status").textContent = s.error
+        ? "Update failed"
+        : Math.round(s.timings[0].elapsedMs) +
+          " ms · " +
+          s.timings[0].incremental.mode;
+      slider.min = s.start;
+      slider.max = s.end;
+      if (!pending) {
+        slider.value = s.frame;
+        byId("number").textContent = s.frame;
+      }
+      image.src = "image?v=" + revision;
+      menu.replaceChildren(
+        new Option("Pick in image", ""),
+        ...s.objects.map((o) => new Option(o, o)),
+      );
+      menu.value = s.inspection?.name || "";
+      const item = s.inspection,
+        metrics = byId("metrics");
+      metrics.replaceChildren();
+      byId("raw").hidden = !item;
+      byId("details").textContent = JSON.stringify(item, null, 2) || "";
+      if (!item) {
+        metrics.textContent =
+          "Click the render for evaluated bounds and materials.";
+        return;
+      }
+      function field(label, value) {
+        if (!value) return;
+        const term = document.createElement("dt"),
+          detail = document.createElement("dd");
+        term.textContent = label;
+        detail.textContent = value;
+        metrics.append(term, detail);
+      }
+      const vector = (v, sep = ", ") =>
+        (v || []).map((n) => Number(n.toFixed(3))).join(sep);
+      field("Type", item.kind);
+      field("Parent", item.parent);
+      field("Triangles", item.triangles?.toLocaleString());
+      field("Materials", item.materials?.join(", "));
+      field("Size · m", vector(item.bounds.size, " × "));
+      field("Center · m", vector(item.bounds.center));
+      field("Hit point · m", vector(s.hit?.point));
+    }
+    async function send(command) {
+      pending = command;
+      if (busy) return;
+      busy = true;
+      try {
+        while (pending) {
+          const body = JSON.stringify(pending);
+          pending = null;
+          byId("status").textContent = "Rendering…";
+          const res = await fetch("state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          });
+          const reply = await res.json();
+          if (res.ok) show(reply);
+          else byId("error").textContent = reply.error;
+        }
+      } finally {
+        busy = false;
+      }
+    }
+    slider.oninput = () => {
+      byId("number").textContent = slider.value;
+      send({ frame: +slider.value });
+    };
+    menu.onchange = () => send({ object: menu.value || null });
+    image.onclick = (e) => {
+      const w = image.naturalWidth,
+        h = image.naturalHeight,
+        scale = Math.min(image.clientWidth / w, image.clientHeight / h);
+      const x = (e.offsetX - image.clientWidth / 2) / scale + w / 2,
+        y = (e.offsetY - image.clientHeight / 2) / scale + h / 2;
+      if (x >= 0 && y >= 0 && x < w && y < h) send({ at: [x, y] });
+    };
+    async function poll() {
+      try {
+        if (!busy) show(await (await fetch("state")).json());
+      } catch {
+        byId("status").textContent = "Disconnected";
+      }
+    }
+    poll();
+    setInterval(poll, 450);
+  </script>
+</html>

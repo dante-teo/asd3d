@@ -4,7 +4,7 @@
   <p><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
   <p><strong>一次搭景，用 TypeScript 拍完整套广告。</strong></p>
   <p>适用于 Apple 芯片 Mac 的开源 TypeScript 命令行工具，使用 Blender Cycles 和 EEVEE 渲染 3D 静帧与动画。</p>
-  <p><a href="#首次渲染">快速上手</a> · <a href="#镜头清单">走进 Eclipse</a> · <a href="#ai-智能体">AI 智能体</a> · <a href="docs/project.md">项目指南（英文）</a> · <a href="#常见问题">常见问题</a> · <a href="skills/asd3d/SKILL.md">智能体技能</a></p>
+  <p><a href="#首次渲染">快速上手</a> · <a href="#镜头清单">走进 Eclipse</a> · <a href="#ai-智能体">AI 智能体</a> · <a href="docs/project.md">项目指南（英文）</a> · <a href="#常见问题">常见问题</a> · <a href="docs/workflow.md">工作流程</a></p>
 </div>
 
 [![Eclipse，蓝色波纹金属、金丝与火花绕着深色球体旋转](docs/images/eclipse.jpg)](examples/Eclipse.asd3d)
@@ -151,7 +151,7 @@ asd3d preview examples/Eclipse.asd3d --shot alternate --frames 1,24,48 --sizes 4
 
 ## AI 智能体
 
-编程智能体可以先阅读 [asd3d 技能说明](skills/asd3d/SKILL.md)，了解如何编辑项目。也可以通过 [llms.txt](llms.txt) 快速查找 API、示例和构建指南。
+编程智能体可以先阅读 [asd3d 工作流程](docs/workflow.md)，了解如何编辑项目。也可以通过 [llms.txt](llms.txt) 快速查找 API、示例和构建指南。
 
 给智能体布置镜头任务时，明确哪些地方可以改，以及如何验收。
 
@@ -188,6 +188,7 @@ asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 | 目标 | 命令 |
 | --- | --- |
 | 检查横屏和竖屏构图 | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
+| 在[共享预览](docs/project.md#share-an-interactive-session)中拖动时间轴并检查物体 | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
 | 导出 16 位静帧 | `asd3d render Film.asd3d --shot poster --depth 16` |
 | 导出带序号的 PNG 序列供后期合成 | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | 导出无声 8 位 H.264 视频和完整性报告 | `asd3d render Film.asd3d --shot turn --manifest` |
@@ -240,6 +241,7 @@ asd3d doctor
 bun run check
 bun run test
 bun run test:render
+bun run test:live
 bun run test:metal
 ```
 

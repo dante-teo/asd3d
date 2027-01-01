@@ -333,6 +333,21 @@ export class SceneSnapshot implements Spatial {
     }
   }
 
+  // Hash evaluated topology and world transforms without depending on
+  // buffer offsets or object creation order.
+  evaluated() {
+    return this.parts.map(({ item, mesh }) => {
+      const hash = new Bun.CryptoHasher("sha256").update(
+        JSON.stringify([item.matrix, item.bounds, item.parent]),
+      );
+      if (mesh) {
+        hash.update(mesh.getAttribute("position").array);
+        hash.update(mesh.index!.array);
+      }
+      return { ...item, geometry: hash.digest("hex") };
+    });
+  }
+
   private select(name: string) {
     const parts = this.byName.get(name);
     if (!parts) throw Error("Unknown evaluated object: " + name);

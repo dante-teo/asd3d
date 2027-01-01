@@ -4,7 +4,7 @@
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
   <p><strong>Build the set once. Shoot the whole campaign in TypeScript.</strong></p>
   <p>Open-source TypeScript CLI for 3D rendering and animation with Blender Cycles and EEVEE on Apple silicon Macs.</p>
-  <p><a href="#first-render">Quick start</a> · <a href="#shot-list">Eclipse walkthrough</a> · <a href="#ai-agents">AI agents</a> · <a href="docs/project.md">Project guide</a> · <a href="#faq">FAQ</a> · <a href="skills/asd3d/SKILL.md">Agent skill</a></p>
+  <p><a href="#first-render">Quick start</a> · <a href="#shot-list">Eclipse walkthrough</a> · <a href="#ai-agents">AI agents</a> · <a href="docs/project.md">Project guide</a> · <a href="#faq">FAQ</a> · <a href="docs/workflow.md">Workflow guide</a></p>
 </div>
 
 [![Eclipse — a dark sphere surrounded by a vortex of corrugated blue metal, gold filaments and sparks](docs/images/eclipse.jpg)](examples/Eclipse.asd3d)
@@ -151,7 +151,7 @@ The original orbit keeps its timing and camera path. The two takes still share t
 
 ## AI agents
 
-For coding agents, start with the [asd3d skill](skills/asd3d/SKILL.md) for the editing workflow or [llms.txt](llms.txt) for a short index of the API, examples and build instructions.
+Run `asd3d skills` first for workflows and examples. Read related guides in one call with `asd3d skills scenes shots`. See the [workflow guide](docs/workflow.md) or [llms.txt](llms.txt) for more detail.
 
 Give an agent a shot brief with a clear boundary and a way to check its work.
 
@@ -188,6 +188,7 @@ In a new project created with `asd3d init Film.asd3d`, `Film.asd3d` holds the so
 | Goal | Command |
 | --- | --- |
 | Check landscape and portrait framing | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
+| Scrub and inspect objects in a [shared preview](docs/project.md#share-an-interactive-session) | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
 | Export a 16-bit still | `asd3d render Film.asd3d --shot poster --depth 16` |
 | Send numbered PNGs to compositing | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | Export silent 8-bit H.264 with an integrity report | `asd3d render Film.asd3d --shot turn --manifest` |
@@ -246,6 +247,7 @@ asd3d doctor
 bun run check
 bun run test
 bun run test:render
+bun run test:live
 bun run test:metal
 ```
 

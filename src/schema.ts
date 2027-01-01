@@ -60,7 +60,19 @@ export const schemas = {
   }),
   asset: z.strictObject({ ...common, source: localPath }),
   script: z.strictObject({ ...common, source: typescript }),
-  scene: z.strictObject({ ...common, script: typescript }),
+  scene: z.strictObject({
+    ...common,
+    script: typescript,
+    bakeRegions: z
+      .record(
+        id,
+        z.strictObject({
+          members: z.array(z.string().min(1)).min(1),
+          dependsOn: z.array(id).optional(),
+        }),
+      )
+      .optional(),
+  }),
   shot: z.discriminatedUnion("type", [
     z.strictObject({
       ...capture,

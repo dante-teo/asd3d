@@ -24,6 +24,7 @@ import {
 export type Command = Record<string, unknown>;
 export type MeshSize = { vertices: number; corners: number };
 export type Session = Omit<Native, "spatial"> & {
+  enqueue(commands: Command[]): void;
   spatial(): Promise<SceneSnapshot>;
   capture(
     mesh: string,
@@ -90,6 +91,9 @@ export async function direct(
     return queue;
   }
   const api: Session = {
+    enqueue(commands) {
+      for (const command of commands) pending.push(command);
+    },
     async spatial() {
       const dir = mkdtempSync(join(tmpdir(), "asd3d-snapshot-"));
       try {
@@ -199,6 +203,12 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
     // A native observation commits all pending construction on a clean scene.
     // Continue the same invocation so a callback never runs twice.
     let isolated = !sequence;
+    let owner: string | undefined;
+    let reason = isolated
+      ? "single-or-isolated"
+      : previous
+        ? undefined
+        : "cold-start";
     const recorded: Command[] = [];
     if (isolated) await fresh(commands);
     const collect =
@@ -208,6 +218,23 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
           return;
         }
         if (!isolated) {
+          const blocked = read
+            ? batch.at(-1)
+            : batch.find((c) => !recordable(c));
+          reason = read
+            ? "native-read"
+            : blocked?.simulate !== undefined
+              ? "simulation"
+              : blocked?.key
+                ? "keyframe"
+                : blocked?.op
+                  ? "operator:" + blocked.op
+                  : "unsupported:" +
+                    String(
+                      blocked?.call ??
+                        blocked?.set ??
+                        Object.keys(blocked ?? {})[0],
+                    );
           await fresh([...commands, ...recorded]);
           isolated = true;
         }
@@ -223,9 +250,19 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
       const next = await snapshot(full, sequence);
       const delta =
         previous &&
-        changes(previous, next, programs.length ? callbackStart : Infinity);
+        changes(
+          previous,
+          next,
+          programs.length ? callbackStart : Infinity,
+          (why, name) => {
+            reason = why;
+            owner = name;
+          },
+        );
       if (delta) await submit(delta);
       else {
+        if (previous) reason ??= "incompatible-construction";
+        else if (started) reason = "previous-isolated";
         if (started && process.env.ASD3D_TRACE)
           console.error("ASD3D fallback: incompatible construction");
         await fresh(full);
@@ -235,14 +272,20 @@ export function frameRunner(send: (batch: Command[]) => Promise<unknown>) {
     }
 
     if (sequence?.direction) await direct([sequence.direction], send);
+    const rendering = performance.now();
     if (isolated) {
       if (process.env.ASD3D_TRACE)
         console.error("ASD3D fallback: isolated frame");
-      await submit(render ? [...finish, render] : finish);
-      return;
-    }
-    if (render) await send([{ ...render, persistent: true }]);
+      await submit(finish);
+      submitted = commands.length + finish.length;
+      if (render) await send([render]);
+    } else if (render) await send([{ ...render, persistent: true }]);
     return {
+      mode: isolated ? "isolated" : reason ? "rebuild" : "incremental",
+      reason,
+      owner,
+      prepareMs: rendering - start,
+      renderMs: performance.now() - rendering,
       submitted,
       total: commands.length + recorded.length + finish.length,
       evaluated,
@@ -343,6 +386,18 @@ export async function nativeSession(
   }
   const runFrame = frameRunner(send);
   return {
+    async spatial() {
+      let snapshot!: SceneSnapshot;
+      await direct(
+        [
+          async (b) => {
+            snapshot = await b.spatial();
+          },
+        ],
+        send,
+      );
+      return snapshot;
+    },
     async frame(frame: FrameCommands, programs: Program[]) {
       backend = undefined;
       serialization = roundtrip = 0;
@@ -357,8 +412,18 @@ export async function nativeSession(
           roundtrip,
           stats.callbacks,
         );
-      return backend as
+      const actual = backend as
         { engine: string; device: string; hardware: string } | undefined;
+      return (
+        actual && {
+          ...actual,
+          stats: {
+            ...stats,
+            serializationMs: serialization,
+            roundtripMs: roundtrip,
+          },
+        }
+      );
     },
     async close(abort = false) {
       if (closed) return;

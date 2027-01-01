@@ -14,9 +14,12 @@ import { analyze, timeline } from "./review.ts";
 import { render } from "./render.ts";
 import { searchSkills, skills } from "./skills.ts";
 
-const help = `asd3d ${version}   TypeScript 3D projects
+const help = `Agents, run asd3d skills first for workflow guidance and examples.
 
-  asd3d skills [topic] [--search WORDS]    Learn the workflow and explore examples
+asd3d ${version}   TypeScript 3D projects
+
+  asd3d skills [TOPIC ...]                Read one or more guides together
+  asd3d skills --search WORDS             Find workflows and API helpers
   asd3d init PROJECT.asd3d [--empty]
   asd3d add PROJECT.asd3d asset ID FILE
   asd3d add PROJECT.asd3d script ID [FILE]
@@ -24,6 +27,8 @@ const help = `asd3d ${version}   TypeScript 3D projects
   asd3d add PROJECT.asd3d scene ID
   asd3d add PROJECT.asd3d shot ID --scene ID [--video]
   asd3d add PROJECT.asd3d shot ID --from EXISTING_SHOT
+  asd3d library PROJECT.asd3d --from LIBRARY.asd3d --name ID [--update]
+  asd3d pack PROJECT.asd3d --out COPY.asd3d
   asd3d inspect PROJECT.asd3d [--ref KIND:ID]
   asd3d validate PROJECT.asd3d
   asd3d schema project|asset|script|scene|shot
@@ -41,6 +46,7 @@ const help = `asd3d ${version}   TypeScript 3D projects
   asd3d bake PROJECT.asd3d --shot ID
   asd3d preview PROJECT.asd3d --shot ID [--frames 1,12,24] [--cameras main,top]
       [--sizes 480x270,270x480] [--object NAME] [--region x,y,w,h] [--columns N] [--watch]
+  asd3d preview PROJECT.asd3d --shot ID --interactive [--port N] [--frame N]
   asd3d benchmark PROJECT.asd3d --shot ID [--frames 1:3] [--repeat N] [--hair]
   asd3d compare REFERENCE IMAGE [--mode side|overlay|diff] [--opacity 0.5] [--threshold 0] [--out DIRECTORY]
   asd3d review PROJECT.asd3d --shot ID [--frames 1,2.5,5:12] [--subframes N]
@@ -53,6 +59,8 @@ Prune removes inactive video frames, including --keep-frames and resume data.
   --legacy            Include older unmarked caches in the default output folder
 
 Bake options
+  --smart             Classify all shot frames and rebake changed combined lightmaps
+  --dry-run           Analyze scene lighting without writing bakes
   --pass MODE         Scene lighting uses combined (default) or indirect
   --object NAME       Bake one texture instead, using a Cycles pass
                        ${bakePasses.join(", ").toLowerCase()}
@@ -74,7 +82,7 @@ Render options
   --bakes DIRECTORY   Read bakes from here (default PROJECT.bakes/)
   --out DIRECTORY     Default: sibling PROJECT.renders/
   --keep-frames       Keep PNG frames after encoding
-  --resume            Reuse finished frames of an unchanged video
+  --resume            Reuse verified frames with matching evaluated inputs
   --verbose           Stream worker and FFmpeg output to stderr
 
 Use --json for machine-readable results. Only preview, benchmark, review, profile, bake or render trusted projects.
@@ -87,6 +95,8 @@ const flags = {
   empty: { type: "boolean" },
   search: { type: "string" },
   source: { type: "string" },
+  name: { type: "string" },
+  update: { type: "boolean" },
   ref: { type: "string" },
   scene: { type: "string" },
   from: { type: "string" },
@@ -100,6 +110,8 @@ const flags = {
   mode: { type: "string" },
   opacity: { type: "string" },
   threshold: { type: "string" },
+  interactive: { type: "boolean" },
+  port: { type: "string" },
   watch: { type: "boolean" },
   repeat: { type: "string" },
   hair: { type: "boolean" },
@@ -121,6 +133,7 @@ const flags = {
   device: { type: "string" },
   out: { type: "string" },
   verbose: { type: "boolean" },
+  smart: { type: "boolean" },
   "dry-run": { type: "boolean" },
   legacy: { type: "boolean" },
   "sample-overrides": { type: "string" },
@@ -177,12 +190,9 @@ async function main(args: string[]) {
       }
   };
   if (cmd === "skills") {
-    check(
-      input === undefined ? 1 : 2,
-      ...(input === undefined ? ["search"] : []),
-    );
+    check(pos.length, ...(input === undefined ? ["search"] : []));
     const lesson =
-      v.search !== undefined ? searchSkills(v.search) : skills(input);
+      v.search !== undefined ? searchSkills(v.search) : skills(...pos.slice(1));
     return output(lesson.data, lesson.text);
   }
   if (cmd === "native") {
@@ -253,6 +263,19 @@ async function main(args: string[]) {
     const root = init(input, v.empty);
     return output({ root }, `Created ${root}`);
   }
+  if (cmd === "library") {
+    check(2, "from", "name", "update");
+    if (!v.from || !v.name)
+      throw Error("Expected --from LIBRARY.asd3d --name ID");
+    const { importLibrary } = await import("./libraries.ts");
+    return output(importLibrary(input, v.from, v.name, v.update));
+  }
+  if (cmd === "pack") {
+    check(2, "out");
+    if (!v.out) throw Error("Expected --out COPY.asd3d");
+    const { pack } = await import("./libraries.ts");
+    return output(pack(loadProject(input), v.out));
+  }
   if (cmd === "prune") {
     check(2, "shot", "out", "dry-run", "legacy");
     const { root } = loadProject(input, { allowMissingRefs: true });
@@ -319,6 +342,29 @@ async function main(args: string[]) {
   };
   const coords = (value: string) =>
     value.split(",").map((x) => (x.trim() ? Number(x) : NaN));
+  if (cmd === "preview" && v.interactive) {
+    check(2, ...shotFlags, "interactive", "samples", "scale", "port");
+    const { interactivePreview } = await import("./interactive.ts");
+    const common = jobOptions();
+    const session = await interactivePreview(
+      lib.root,
+      selectShot(),
+      {
+        ...common,
+        ...renderOptions(),
+        scale: integer("scale", v.scale, 1, 100) ?? 25,
+        samples: common.samples ?? 4,
+      },
+      integer("port", v.port, 0, 65535),
+    );
+    output({ url: session.url }, session.url);
+    await new Promise<void>((resolve) => {
+      process.once("SIGINT", () => resolve());
+      process.once("SIGTERM", () => resolve());
+    });
+    await session.close();
+    return;
+  }
   if (cmd === "preview" || cmd === "benchmark") {
     check(
       2,
@@ -435,6 +481,8 @@ async function main(args: string[]) {
       ...(v.scene
         ? [
             "device",
+            "smart",
+            "dry-run",
             "size",
             "samples",
             "frame",
@@ -448,6 +496,16 @@ async function main(args: string[]) {
       throw Error("Choose --scene ID for lighting or --shot ID for simulation");
     const size = integer("size", v.size, 32, 16384) ?? 1024;
     const object = z.string().min(1).optional().parse(v.object);
+    if (v.smart || v["dry-run"]) {
+      if (object || v.frame || (v.pass && v.pass !== "combined"))
+        throw Error(
+          "Smart lighting needs --scene with the combined pass and full timeline",
+        );
+      const { smartBake } = await import("./smartBake.ts");
+      return output(
+        await smartBake(lib, v.scene!, size, jobOptions(), !!v["dry-run"]),
+      );
+    }
     const result = await bake(
       lib,
       v.shot || v.scene!,
@@ -578,8 +636,19 @@ try {
         ? (err.stack ?? err.message)
         : err.message
       : String(err);
+  const diagnostic =
+    (err as { diagnostic?: unknown })?.diagnostic ??
+    (/bake|lightmap/i.test(error)
+      ? {
+          code: "bake-input",
+          message: error,
+          hint: "Check --bakes, then run bake --scene ID --dry-run or bake --shot ID.",
+        }
+      : undefined);
   console.error(
-    args.includes("--json") ? JSON.stringify({ error }) : "asd3d: " + error,
+    args.includes("--json")
+      ? JSON.stringify({ error, diagnostic })
+      : "asd3d: " + error,
   );
   process.exitCode = 1;
 }

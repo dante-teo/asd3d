@@ -4,10 +4,12 @@ import guide from "../docs/project.md" with { type: "text" };
 import setup from "../runtime/starter.txt" with { type: "text" };
 import animate from "../runtime/animate.txt" with { type: "text" };
 
-const overview = `Keep one production in a .asd3d folder. JSON manifests connect reusable
-assets and scenes to shots. Write declarative TypeScript for 3D work.
-Inspect existing projects before editing. Validate changes, then preview
-a frame before rendering the full shot. Render only trusted TypeScript.`;
+const overview = `New project       asd3d init Film.asd3d
+Existing project  asd3d inspect Film.asd3d --json → edit the scene or shot → asd3d validate Film.asd3d
+Preview           asd3d preview Film.asd3d --shot turn --frames 1,24,48
+
+Use the project's actual IDs and frame range. Inspect and validate are safe for
+untrusted projects. Preview, review, profile, benchmark, bake and render run TypeScript.`;
 
 const preview =
   "asd3d render Film.asd3d --shot turn --frame 12 --scale 25 --samples 2 --out drafts --json";
@@ -186,26 +188,43 @@ function lessonContent({
   return blocks.join("\n\n");
 }
 
-export function skills(id?: string) {
-  const usage = "asd3d skills [topic | --search WORDS] [--json]";
-  if (id === undefined) {
+export function skills(...ids: string[]) {
+  const usage = "asd3d skills [TOPIC ... | --search WORDS] [--json]";
+  if (!ids.length) {
     const topics = lessons.map(({ id, summary }) => ({ id, summary }));
-    const list = topics.map(
-      (t) => `  asd3d skills ${t.id.padEnd(9)} ${t.summary}`,
-    );
+    const list = topics.map(({ id, summary }) => {
+      const workflows = routes
+        .filter((r) => r.topic === id)
+        .map((r) => r.workflow);
+      return (
+        "  asd3d skills " +
+        id.padEnd(9) +
+        " " +
+        (workflows.join("  ·  ") || summary)
+      );
+    });
     return {
-      data: { usage, overview, topics },
-      text: [usage, overview, list.join("\n")].join("\n\n"),
+      data: { usage, overview, topics, workflows: routes },
+      text: [
+        overview,
+        "Read related guides together with asd3d skills scenes shots. Find helpers with asd3d skills --search orbit.",
+        list.join("\n"),
+        usage,
+      ].join("\n\n"),
     };
   }
-  const topic = lessons.find((t) => t.id === id);
-  if (!topic)
-    throw new Error(`Unknown topic "${id}". Run asd3d skills to list topics.`);
-  const { summary } = topic;
-  const content = lessonContent(topic);
+  const guides = ids.map((id) => {
+    const topic = lessons.find((t) => t.id === id);
+    if (!topic)
+      throw new Error(
+        `Unknown topic "${id}". Run asd3d skills to list topics.`,
+      );
+    return { id, summary: topic.summary, content: lessonContent(topic) };
+  });
+  const text = guides.map((g) => `# ${g.summary}\n\n${g.content}`).join("\n\n");
   return {
-    data: { id, summary, content },
-    text: `# ${summary}\n\n${content}\n\nAll topics: asd3d skills`,
+    data: guides.length === 1 ? guides[0]! : guides,
+    text: text + "\n\nAll topics: asd3d skills",
   };
 }
 
@@ -230,6 +249,12 @@ export function searchSkills(query: string) {
       Number(lower.includes(terms.join(" ")));
     rows.push({ section, text: line.trim(), score });
   }
+  for (const r of routes)
+    add(
+      "skills " + r.topic,
+      [r.task, r.workflow, r.alternatives].join(" | "),
+      2,
+    );
   let section = "Project";
   for (const line of guide.split("\n")) {
     if (line.startsWith("#")) section = line.replace(/^#+ /, "");
@@ -266,3 +291,90 @@ export function searchSkills(query: string) {
       results.map((r) => r.section + "  " + r.text).join("\n") || "No matches",
   };
 }
+
+// Short task-oriented routes complement exact field and API search.
+const routes = [
+  [
+    "project",
+    "inspect dependencies safely",
+    "inspect --ref → validate → schema",
+    "inspect without --ref lists IDs",
+  ],
+  [
+    "assets",
+    "share locked assets scenes and scripts",
+    "library --from --name → inspect → pack --out",
+    "add for local resources, use() for fragments",
+  ],
+  [
+    "modeling",
+    "model meshes and instances",
+    "mesh → modifiers → profile",
+    "primitive shapes, model, native edit",
+  ],
+  [
+    "api",
+    "shade materials and textures",
+    "material.maps → material.nodes",
+    "native nodes or bake --object",
+  ],
+  [
+    "shots",
+    "animate a camera or object",
+    "add shot --from → shot() → preview --frames",
+    "cameraPath, orbit, native key",
+  ],
+  [
+    "native",
+    "discover engine operations",
+    "native types → native describe → native operators",
+    "typed nodes, native edits",
+  ],
+  [
+    "physics",
+    "simulate fluids and rigid bodies",
+    "bake --shot → render --sim-cache",
+    "fluid, rigid, cloth, softBody",
+  ],
+  [
+    "baking",
+    "classify motion and rebake lighting regions",
+    "bake --scene --dry-run → --smart → render --baked",
+    "profile for one frame, --object for textures",
+  ],
+  [
+    "review",
+    "inspect objects and test shot framing",
+    "review --object --at → review --subframes",
+    "native spatial(), profile",
+  ],
+  [
+    "delivery",
+    "scrub a live preview together",
+    "preview --interactive → shared URL or JSON",
+    "preview --watch or --frames",
+  ],
+  [
+    "delivery",
+    "measure render stages and fallback reasons",
+    "benchmark --repeat --json → compare",
+    "profile for geometry, render --manifest",
+  ],
+  [
+    "resume",
+    "reuse cached video frames",
+    "render --keep-frames → --resume",
+    "prune --dry-run",
+  ],
+  [
+    "render",
+    "export and verify frames or movies",
+    "render --sequence → verify",
+    "render --manifest for PNG, EXR or MP4",
+  ],
+].map(([topic, task, workflow, alternatives]) => ({
+  topic,
+  task,
+  workflow,
+  alternatives,
+}));

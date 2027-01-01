@@ -1,3 +1,5 @@
+import { observations, measure, hideOutside, replaySmart } from "./smart.ts";
+import { inputKey } from "./inputs.ts";
 import { objectPath } from "./rna.ts";
 import { monitors } from "./checks.ts";
 import { inspectFrame } from "./profile.ts";
@@ -54,21 +56,64 @@ type Context = {
   compile: ReturnType<typeof compiler>;
   evaluate: Awaited<ReturnType<typeof loadEntries>>;
   scratch: string;
+  session?: Awaited<ReturnType<typeof nativeSession>>;
+  previousFrameDir?: string;
 };
 
 export async function worker(job: Work) {
+  try {
+    await execute(job);
+  } catch (err) {
+    const error = err as Error;
+    const location = error.stack
+      ?.split("\n")
+      .find((line) => line.includes(job.root + "/"));
+    const match = location
+      ?.split(job.root + "/")[1]
+      ?.match(/^(.+?):(\d+):(\d+)/);
+    const diagnostic = {
+      code: "worker-failed",
+      shot: job.shot.id,
+      ...job.progress,
+      object: /^(?:scene|shot)\.([^:]+):/.exec(error.message)?.[1],
+      message: error.message,
+      file: match?.[1] ?? job.scripts[0],
+      line: match && Number(match[2]),
+      column: match && Number(match[3]),
+      scripts: job.scripts,
+      hint: /stale|missing bake/i.test(error.message)
+        ? "Check bake --dry-run or rebake the simulation."
+        : "Check the scene and shot patch at this frame. Reproduce with preview --shot " +
+          job.shot.id +
+          (job.progress?.frame !== undefined
+            ? " --frames " + job.progress.frame
+            : ""),
+    };
+    await Bun.write(
+      join(job.work, "done.json"),
+      JSON.stringify({ diagnostic }),
+    );
+    throw error;
+  }
+}
+
+async function execute(job: Work) {
+  job.progress = { stage: "load" };
   const evaluate = await loadEntries(job);
   const scratch = mkdtempSync(join(tmpdir(), "asd3d-frame-"));
   const compile = compiler();
-  const context = { job, evaluate, compile, scratch };
+  const context: Context = { job, evaluate, compile, scratch };
   try {
+    if (job.interactive) return await interactive(context);
     const result = !job.bake
       ? await renderFrames(context)
       : job.bake.kind === "simulation"
         ? await simulate(context)
         : await bakeCycles(context, job.bake);
+    await context.session?.close();
     await Bun.write(join(job.work, "done.json"), JSON.stringify(result));
   } finally {
+    await context.session?.close(true);
     compile.dispose();
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -79,8 +124,9 @@ async function bakeCycles(
   request: Exclude<BakeRequest, { kind: "simulation" }>,
 ) {
   const { work, renderer, device } = job;
+  job.progress = { stage: request.kind, frame: job.start };
   const { size, pass } = request;
-  const { nodes, ctx } = await evaluate(job.start);
+  const { nodes, ctx, reads } = await evaluate(job.start);
   const target =
     request.kind === "lighting"
       ? { ...request, ...lightingNodes(nodes) }
@@ -143,12 +189,18 @@ async function bakeCycles(
   if (actual?.engine !== "cycles" || actual.device !== device)
     throw Error("Unverified Cycles bake device");
   if (!output) throw Error("Missing Cycles bake output");
-  return { ...result, ...output, hardware: actual.hardware };
+  return {
+    ...result,
+    ...output,
+    hardware: actual.hardware,
+    assetIds: [...reads],
+  };
 }
 
 async function simulate({ job, compile, evaluate, scratch }: Context) {
   const { work, renderer, device } = job;
   const solver = fluidLibrary();
+  const assetIds = new Set<string>();
   let count = 0;
   type Batch = {
     first: Pick<Awaited<ReturnType<typeof evaluate>>, "nodes" | "ctx">;
@@ -193,8 +245,15 @@ async function simulate({ job, compile, evaluate, scratch }: Context) {
       console.error(
         "ASD3D baking simulation " + job.shot.id + " frame " + frame,
       );
-      const { nodes, ctx } = await evaluate(frame);
-      const record = recordFrame(work, nodes, ctx, solver);
+      job.progress = { stage: "simulation", frame };
+      const { nodes, ctx, reads } = await evaluate(frame);
+      for (const id of reads) assetIds.add(id);
+      const record = recordFrame(work, nodes, ctx, solver, (id) => {
+        if (id === undefined) {
+          for (const ref of Object.keys(job.paths))
+            if (ref.startsWith("asset:")) assetIds.add(ref.slice(6));
+        } else if (Object.hasOwn(job.paths, "asset:" + id)) assetIds.add(id);
+      });
       count += record.count;
       if (batch && batch.steps[0]!.nativeKey !== record.nativeKey)
         await flush();
@@ -210,13 +269,51 @@ async function simulate({ job, compile, evaluate, scratch }: Context) {
       throw Error(
         "No fluid, rigid body, cloth or soft-body simulation in this shot",
       );
-    return { frames: job.end - job.start + 1, device, states: count };
+    return {
+      frames: job.end - job.start + 1,
+      device,
+      states: count,
+      assetIds: [...assetIds],
+    };
   } finally {
     solver.dispose();
   }
 }
 
-async function renderFrames({ job, compile, evaluate, scratch }: Context) {
+async function interactive(context: Context) {
+  const { job } = context;
+  // The parent serializes requests and owns the shared UI state.
+  for await (const line of console) {
+    const { frame, camera, object, at } = JSON.parse(line);
+    job.preview = {
+      tiles: [
+        {
+          frame,
+          camera,
+          width: job.settings.width,
+          height: job.settings.height,
+        },
+      ],
+    };
+    const result = await renderFrames(context);
+    const snapshot = await context.session!.spatial();
+    const hit = at ? snapshot.at(at[0], at[1], camera) : undefined;
+    const selected = at ? hit?.name : object;
+    const objects = snapshot.objects.map((o) => o.name);
+    const inspection =
+      selected && objects.includes(selected)
+        ? {
+            ...snapshot.objects.find((o) => o.name === selected),
+            bounds: snapshot.bbox(selected),
+            screen: snapshot.screenBounds(selected, camera),
+          }
+        : undefined;
+    process.send!({ ...result, objects, inspection, hit, frame, camera });
+  }
+}
+
+async function renderFrames(context: Context) {
+  const { job, compile, evaluate, scratch } = context;
   const {
     work,
     renderer,
@@ -224,211 +321,303 @@ async function renderFrames({ job, compile, evaluate, scratch }: Context) {
     device,
   } = job;
   let hardware: string | undefined;
-  let session: Awaited<ReturnType<typeof nativeSession>> | undefined;
-  try {
-    const { analysis, preview, depth = 8 } = job;
-    const log =
-      job.video && !analysis && !preview
-        ? receipts(work, job.resume, { width, height, depth })
-        : undefined;
-    const timings: Timing[] = [];
-    const checks = monitors(
-      analysis?.kind === "review" ? (job.shot.checks ?? []) : [],
-    );
-    const frames: unknown[] = [];
-    const count =
-      analysis?.frames.length ??
-      preview?.tiles.length ??
-      job.end - job.start + 1;
-    const persistent = count > 1 && !analysis && !preview?.object;
-    let previousFrameDir: string | undefined;
-    for (let index = 0; index < count; index++) {
-      const tile = preview?.tiles[index];
-      const frame = analysis?.frames[index] ?? tile?.frame ?? job.start + index;
-      const camera = tile?.camera ?? job.shot.camera;
-      const requested = job.overrides?.[frame] ?? samples;
-      const started = performance.now();
-      const path = framePath(work, tile ? index : frame, job.format);
-      const reused = log?.reuse(frame, path);
-      if (reused) {
-        timings.push({
-          frame,
-          samples: requested,
-          reused: true,
-          sha256: reused,
-          elapsedMs: performance.now() - started,
-        });
-        continue;
-      }
-      console.error(
-        "ASD3D " +
-          job.shot.id +
-          " frame " +
-          frame +
-          " (" +
-          engine +
-          " " +
-          device +
-          ")",
-      );
-      const { base, nodes, ctx, measurements } = await evaluate(frame, {
-        width: tile?.width ?? width,
-        height: tile?.height ?? height,
-        samples: requested,
-      });
-      const evaluated = performance.now();
-      // Changed volume grids need unique absolute paths, even after a reset.
-      const frameDir = mkdtempSync(join(scratch, "frame-" + frame + "-"));
-      const cache = job.simulation
-        ? cachedFrame(job.simulation, nodes, ctx)
-        : undefined;
-      const live = job.lighting
-        ? lightingNodes(nodes, { baked: job.lighting.atlas, base }).nodes
-        : nodes;
-      const { commands, programs, bytes, parts, strands, sequence } =
-        await compile(live, ctx, camera, frameDir, {
-          persistent,
-          textureFolder: scratch,
-          lighting: job.lighting,
-          cache,
-          device,
-          cameraOptional: !!analysis,
-          hairDensity: tile?.density,
-        });
-      if (tile?.density === 1 && !strands)
-        throw Error("Hair comparison needs a non-empty strands node");
-      if (!sequence) await Bun.write(join(frameDir, "scene.bin"), bytes);
-      session ??= await nativeSession(
-        renderer.executable,
-        scratch,
-        { device, resources: renderer.resources },
-        job.verbose,
-      );
-      if (analysis) {
-        programs.push(async (b) => {
-          if (job.shot.camera)
-            b.set("scene", { camera: { ref: objectPath(job.shot.camera) } });
-          const snapshot = await b.spatial();
-          checks.sample(snapshot, frame, (name) => {
-            if (
-              !measurements ||
-              !Object.hasOwn(measurements, name) ||
-              typeof measurements[name] !== "function"
-            )
-              throw Error("Missing shot measurement: " + name);
-            return measurements[name]!(snapshot, ctx);
-          });
-          frames.push({
-            frame,
-            ...inspectFrame(snapshot, analysis, base, nodes, parts),
-            elapsedMs: performance.now() - started,
-          });
-        });
-        await session.frame({ commands }, programs);
-        rmSync(frameDir, { recursive: true, force: true });
-        continue;
-      }
-      const isolate = preview?.object;
-      if (isolate)
-        programs.push(async (b) => {
-          const scene = await b.spatial();
-          const keep = new Set(scene.members(isolate));
-          for (const o of scene.objects)
-            if (
-              !keep.has(o.name) &&
-              !["empty", "light", "camera"].includes(o.kind)
-            )
-              b.set(objectPath(o.name), { hide_render: true });
-        });
-      const temp = join(work, "render." + job.format);
-      rmSync(temp, { force: true });
-      const format =
-        job.format === "jpg"
-          ? "JPEG"
-          : job.format === "exr"
-            ? "OPEN_EXR"
-            : "PNG";
 
-      const finish: Command[] = [
-        {
-          set: "scene.render",
-          args: {
-            ...renderSettings(ctx),
-            filepath: temp,
-            use_file_extension: false,
-            use_sequencer: false,
-            ...crop(ctx.width, ctx.height, preview?.region),
-            use_multiview: false,
-          },
-        },
-        {
-          set: "scene.render.image_settings",
-          args: {
-            file_format: format,
-            color_mode: "RGB",
-            compression: 15,
-            quality: 95,
-            color_depth: format === "OPEN_EXR" ? "16" : String(depth),
-          },
-        },
-        sampleCommand(engine, requested),
-        { update: true },
-      ];
-      const render = {
-        render: Math.floor(frame),
-        subframe: frame % 1,
-        camera,
-        alpha: (!job.video || !!preview) && format !== "JPEG",
-      };
-      const ready = performance.now();
-      const actual = await session.frame(
-        { commands, finish, render, sequence },
-        programs,
-      );
-      const rendered = performance.now();
-      if (actual?.engine !== engine || actual.device !== device)
-        throw Error("Unverified native render device");
-      hardware = actual.hardware;
-      if (!existsSync(temp))
-        throw Error("Native renderer did not produce " + temp);
-      const sha256 = log?.publish(frame, temp, path);
-      if (!log) renameSync(temp, path);
-      if (process.env.ASD3D_TRACE)
-        console.error(
-          "ASD3D_WORKER",
-          frame,
-          evaluated - started,
-          ready - evaluated,
-          performance.now() - rendered,
-        );
+  const { analysis, preview, depth = 8 } = job;
+  const log =
+    job.video && !analysis && !preview
+      ? receipts(work, job.resume, { width, height, depth })
+      : undefined;
+  const timings: Timing[] = [];
+  const checks = monitors(
+    analysis?.kind === "review" ? (job.shot.checks ?? []) : [],
+  );
+  const frames: unknown[] = [];
+  const scan =
+    analysis?.kind === "lighting" && !analysis.regionBake
+      ? observations()
+      : undefined;
+  const count =
+    analysis?.frames.length ?? preview?.tiles.length ?? job.end - job.start + 1;
+  const persistent =
+    (job.interactive || count > 1) &&
+    !analysis &&
+    !preview?.object &&
+    !job.lighting?.smart;
+  let bakedObjects: Atlas["objects"] | undefined;
+
+  for (let index = 0; index < count; index++) {
+    const tile = preview?.tiles[index];
+    const frame = analysis?.frames[index] ?? tile?.frame ?? job.start + index;
+    const camera = tile?.camera ?? job.shot.camera;
+    const requested = job.overrides?.[frame] ?? samples;
+    const started = performance.now();
+    const path = framePath(work, tile ? index : frame, job.format);
+    job.progress = { stage: "evaluate", frame };
+    const { base, nodes, ctx, measurements, reads } = await evaluate(frame, {
+      width: tile?.width ?? width,
+      height: tile?.height ?? height,
+      samples: requested,
+    });
+    const evaluated = performance.now();
+    const key = log && inputKey([nodes, requested], job.inputs, [...reads]);
+    const reused = log?.reuse(frame, path, key);
+    if (reused) {
       timings.push({
         frame,
         samples: requested,
-        reused: false,
-        strands: tile?.density ? strands : undefined,
-        sha256,
+        reused: true,
+        sha256: reused,
+        stages: {
+          evaluateMs: evaluated - started,
+          verifyMs: performance.now() - evaluated,
+        },
+        incremental: { mode: "cached" },
         elapsedMs: performance.now() - started,
       });
-      // Blender may still read the current grids until the next frame renders.
-      // Shared textures live in the shot directory, outside this rotation.
-      if (previousFrameDir)
-        rmSync(previousFrameDir, { recursive: true, force: true });
-      previousFrameDir = frameDir;
-      rmSync(join(frameDir, "scene.bin"), { force: true });
+      continue;
     }
-    await session?.close();
-    if (analysis) return { frames, checks: checks.report() };
-    return {
-      device,
-      timings,
-      hardware,
-      simulation: job.simulation,
-      lightingPass: job.lighting?.atlas.pass,
-      lightmap: job.lighting ? lightmapPath(job.lighting.directory) : undefined,
-      engine: engine === "eevee" ? "EEVEE" : "Cycles",
-      version: renderer.version,
+    console.error(
+      "ASD3D " +
+        job.shot.id +
+        " frame " +
+        frame +
+        " (" +
+        engine +
+        " " +
+        device +
+        ")",
+    );
+    job.progress = { stage: "compile", frame };
+    // Changed volume grids need unique absolute paths, even after a reset.
+    const frameDir = mkdtempSync(join(scratch, "frame-" + frame + "-"));
+    const cache = job.simulation
+      ? cachedFrame(job.simulation, nodes, ctx)
+      : undefined;
+    const live =
+      job.lighting && !job.lighting.smart
+        ? lightingNodes(nodes, { baked: job.lighting.atlas, base }).nodes
+        : nodes;
+    const excludedNative =
+      analysis?.kind === "lighting" || job.lighting?.smart
+        ? new Set<string>()
+        : undefined;
+    const { commands, programs, bytes, parts, strands, sequence } =
+      await compile(live, ctx, camera, frameDir, {
+        persistent,
+        textureFolder: scratch,
+        excludedNative,
+        lighting: job.lighting?.smart ? undefined : job.lighting,
+        cache,
+        device,
+        cameraOptional: !!analysis,
+        hairDensity: tile?.density,
+      });
+    if (tile?.density === 1 && !strands)
+      throw Error("Hair comparison needs a non-empty strands node");
+    if (!sequence) await Bun.write(join(frameDir, "scene.bin"), bytes);
+    job.progress = { stage: "native", frame };
+    const session = (context.session ??= await nativeSession(
+      renderer.executable,
+      scratch,
+      { device, resources: renderer.resources },
+      job.verbose,
+    ));
+    const region = analysis?.regionBake;
+    const lighting = job.lighting;
+    if (lighting?.smart || analysis?.kind === "lighting") {
+      programs.push(async (b) => {
+        const { objects, scene } = await measure(
+          b,
+          nodes,
+          parts,
+          frame,
+          job.inputs,
+          excludedNative,
+        );
+        if (lighting?.smart) return replaySmart(lighting, objects, b);
+        if (!region) {
+          scan!.add(frame, job.shot.id, objects);
+          return;
+        }
+        hideOutside(b, scene, region.include);
+        b.set("scene.cycles", {
+          samples: region.samples,
+          use_denoising: false,
+        });
+        bakedObjects = await bakeLightmap(
+          b,
+          work,
+          region.targets,
+          region.size,
+          "combined",
+        );
+      });
+    }
+    if (analysis && analysis.kind !== "lighting") {
+      programs.push(async (b) => {
+        if (job.shot.camera)
+          b.set("scene", { camera: { ref: objectPath(job.shot.camera) } });
+        const snapshot = await b.spatial();
+        checks.sample(snapshot, frame, (name) => {
+          if (
+            !measurements ||
+            !Object.hasOwn(measurements, name) ||
+            typeof measurements[name] !== "function"
+          )
+            throw Error("Missing shot measurement: " + name);
+          return measurements[name]!(snapshot, ctx);
+        });
+        frames.push({
+          frame,
+          ...inspectFrame(snapshot, analysis, base, nodes, parts),
+          elapsedMs: performance.now() - started,
+        });
+      });
+    }
+    if (analysis) {
+      const actual = await session.frame({ commands }, programs);
+      if (region && (actual?.engine !== "cycles" || actual.device !== device))
+        throw Error("Unverified Cycles bake device");
+      rmSync(frameDir, { recursive: true, force: true });
+      continue;
+    }
+    const isolate = preview?.object;
+    if (isolate)
+      programs.push(async (b) => {
+        const scene = await b.spatial();
+        const keep = new Set(scene.members(isolate));
+        for (const o of scene.objects)
+          if (
+            !keep.has(o.name) &&
+            !["empty", "light", "camera"].includes(o.kind)
+          )
+            b.set(objectPath(o.name), { hide_render: true });
+      });
+    const temp = join(work, "render." + job.format);
+    rmSync(temp, { force: true });
+    const format =
+      job.format === "jpg" ? "JPEG" : job.format === "exr" ? "OPEN_EXR" : "PNG";
+
+    const finish: Command[] = [
+      {
+        set: "scene.render",
+        args: {
+          ...renderSettings(ctx),
+          filepath: temp,
+          use_file_extension: false,
+          use_sequencer: false,
+          ...crop(ctx.width, ctx.height, preview?.region),
+          use_multiview: false,
+        },
+      },
+      {
+        set: "scene.render.image_settings",
+        args: {
+          file_format: format,
+          color_mode: "RGB",
+          compression: 15,
+          quality: 95,
+          color_depth: format === "OPEN_EXR" ? "16" : String(depth),
+        },
+      },
+      sampleCommand(engine, requested),
+      { update: true },
+    ];
+    const render = {
+      render: Math.floor(frame),
+      subframe: frame % 1,
+      camera,
+      alpha: (!job.video || !!preview) && format !== "JPEG",
     };
-  } finally {
-    await session?.close(true);
+    const ready = performance.now();
+    const actual = await session.frame(
+      { commands, finish, render, sequence },
+      programs,
+    );
+    const rendered = performance.now();
+    if (actual?.engine !== engine || actual.device !== device)
+      throw Error("Unverified native render device");
+    hardware = actual.hardware;
+    if (!existsSync(temp))
+      throw Error("Native renderer did not produce " + temp);
+    job.progress = { stage: "publish", frame };
+    const sha256 = log?.publish(frame, temp, path, key);
+    if (!log) renameSync(temp, path);
+    if (process.env.ASD3D_TRACE)
+      console.error(
+        "ASD3D_WORKER",
+        frame,
+        evaluated - started,
+        ready - evaluated,
+        performance.now() - rendered,
+      );
+    timings.push({
+      frame,
+      samples: requested,
+      reused: false,
+      stages: {
+        evaluateMs: evaluated - started,
+        compileMs: ready - evaluated,
+        prepareMs: actual.stats.prepareMs,
+        renderMs: actual.stats.renderMs,
+        publishMs: performance.now() - rendered,
+        serializationMs: actual.stats.serializationMs,
+        roundtripMs: actual.stats.roundtripMs,
+      },
+      incremental: {
+        mode: actual.stats.mode,
+        owner: actual.stats.owner,
+        reason: job.lighting?.smart
+          ? "smart-lighting-validation"
+          : preview?.object
+            ? "object-isolation"
+            : actual.stats.reason,
+        submitted: actual.stats.submitted,
+        total: actual.stats.total,
+      },
+      strands: tile?.density ? strands : undefined,
+      sha256,
+      elapsedMs: performance.now() - started,
+    });
+    // Blender may still read the current grids until the next frame renders.
+    // Shared textures live in the shot directory, outside this rotation.
+    if (context.previousFrameDir)
+      rmSync(context.previousFrameDir, { recursive: true, force: true });
+    context.previousFrameDir = frameDir;
+    rmSync(join(frameDir, "scene.bin"), { force: true });
   }
+
+  if (scan) return { summary: scan.summary() };
+  if (bakedObjects) return { objects: bakedObjects };
+  if (analysis) return { frames, checks: checks.report() };
+  return {
+    device,
+    timings,
+    hardware,
+    simulation: job.simulation,
+    lightingPass: job.lighting?.atlas.pass,
+    lightmap: job.lighting
+      ? lightmapPath(
+          join(
+            job.lighting.directory,
+            job.lighting.smart?.regions[0]?.directory ?? "",
+          ),
+        )
+      : undefined,
+    lightmaps: job.lighting?.smart?.regions.map((r) =>
+      lightmapPath(join(job.lighting!.directory, r.directory)),
+    ),
+    diagnostics:
+      job.lighting?.atlas.pass === "indirect" && engine === "cycles"
+        ? [
+            {
+              code: "double-lighting",
+              message:
+                "Cycles live bounce may duplicate the baked indirect pass. Use EEVEE or omit --baked.",
+            },
+          ]
+        : [],
+    engine: engine === "eevee" ? "EEVEE" : "Cycles",
+    version: renderer.version,
+  };
 }

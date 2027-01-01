@@ -663,7 +663,9 @@ export async function loadEntries(job: JobInputs) {
   };
   const setup = await load(job.scripts[0]!);
   const animate = job.scripts[1] ? await load(job.scripts[1]) : undefined;
+  const reads = new Set<string>();
   const asset = (id: string) => {
+    reads.add(id);
     const file = job.paths["asset:" + id];
     if (!file) throw new Error("Declare asset:" + id + " in uses");
     return join(job.root, file);
@@ -677,6 +679,7 @@ export async function loadEntries(job: JobInputs) {
     frame: number,
     override?: Partial<Pick<Frame, "samples" | "width" | "height">>,
   ) => {
+    reads.clear();
     const start = shot.type === "video" ? shot.start : frame;
     const end = shot.type === "video" ? shot.end : start;
     const fragments = new Map<string, Nodes>();
@@ -721,6 +724,7 @@ export async function loadEntries(job: JobInputs) {
         applyShot(base, animate ? await animate.evaluate(ctx) : {}),
       ),
       measurements: animate?.measurements,
+      reads,
       ctx,
     };
   };

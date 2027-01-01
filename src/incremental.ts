@@ -256,14 +256,29 @@ export function changes(
   previous: Snapshot,
   next: Snapshot,
   callbackStart = Infinity,
+  fallback?: (reason: string, owner?: string) => void,
 ): Command[] | undefined {
+  const incompatible = (key: string, old: State[], group: State[]) => {
+    fallback?.(
+      old.length !== group.length
+        ? "command-count-changed"
+        : "incompatible-construction",
+      key || undefined,
+    );
+  };
   const patch: Edit[] = [];
   const remove: Command[] = [];
   for (const [key, old] of previous) {
     if (next.has(key)) continue;
-    if (!key) return;
+    if (!key) {
+      fallback?.("shared-stream-removed");
+      return;
+    }
     if (key.startsWith(cachePrefix)) {
-      if (old.length !== 2) return;
+      if (old.length !== 2) {
+        fallback?.("cache-layout-changed", key);
+        return;
+      }
       const c = old[0]!.command;
       remove.push({
         call: String(c.call).replace(/new$/, "remove"),
@@ -281,8 +296,10 @@ export function changes(
         ({ command: c }) =>
           c.call === "data.images.load" || String(c.call).endsWith(".copy"),
       )
-    )
+    ) {
+      fallback?.("unsafe-removal", key);
       return;
+    }
     for (const { command: c } of objects.reverse())
       remove.push({
         call: "data.objects.remove",
@@ -297,18 +314,27 @@ export function changes(
       continue;
     }
     const delta = compare(old, group);
-    if (!delta) return;
+    if (!delta) {
+      incompatible(key, old, group);
+      return;
+    }
     patch.push(...delta);
   }
   // Compare the shared stream last so callbacks see edits from every owner.
   const global = next.get("");
   if (global) {
     const old = previous.get("");
-    if (!old) return;
+    if (!old) {
+      fallback?.("shared-stream-added");
+      return;
+    }
     const fields = callbackStart < Infinity ? new Set<string>() : undefined;
     if (fields) for (const { command } of patch) noteFields(fields, command);
     const delta = compare(old, global, callbackStart, fields);
-    if (!delta) return;
+    if (!delta) {
+      incompatible("", old, global);
+      return;
+    }
     restoreWeights(patch, global, callbackStart);
     patch.push(...delta);
   }

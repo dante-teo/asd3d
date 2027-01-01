@@ -643,3 +643,190 @@ test("OBJ corner UVs retain the authored bottom-left origin", async () => {
     0, 0, 1, 0.25, 0, 1,
   ]);
 });
+
+test("libraries pin scenes, assets and scripts, apply local overrides and relocate without the source", async () => {
+  const { importLibrary, pack } = await import("../src/libraries.ts");
+  const source = init(join(dir, "Set.asd3d"), true);
+  const film = init(join(dir, "Consumer.asd3d"), true);
+  add(loadProject(source), "scene", "room", {});
+  add(loadProject(source), "script", "desk", {});
+  const file = join(dir, "chair.ts");
+  writeFileSync(file, "export default {seat:{box:1}}");
+  add(loadProject(source), "asset", "chair", { file });
+  writeFileSync(
+    join(source, "scripts/desk/main.ts"),
+    "export default {table:{box:2}}",
+  );
+  writeFileSync(
+    join(source, "scenes/room/scene.json"),
+    JSON.stringify({
+      id: "room",
+      script: "setup.ts",
+      uses: ["asset:chair", "script:desk"],
+    }),
+  );
+  writeFileSync(
+    join(source, "scenes/room/setup.ts"),
+    `
+    import {scene} from "../../asd3d.ts"
+    export default scene(({use})=>({...use("asset:chair"),...use("script:desk")}))
+  `,
+  );
+  const first = importLibrary(film, source, "set");
+  expect(first.revision).toHaveLength(64);
+  expect(() => importLibrary(film, source, "set")).toThrow("already exists");
+  add(loadProject(film), "shot", "still", { scene: "room" });
+  writeFileSync(
+    join(source, "scripts/desk/main.ts"),
+    "export default {table:{box:3}}",
+  );
+  expect(loadProject(film).libraries[0]!.revision).toBe(first.revision);
+  expect(importLibrary(film, source, "set", true).revision).not.toBe(
+    first.revision,
+  );
+  add(loadProject(film), "asset", "chair", { file });
+  writeFileSync(
+    join(film, "assets/chair/chair.ts"),
+    "export default {seat:{box:4}}",
+  );
+  const lib = loadProject(film);
+  expect(lib.overrides.get("asset:chair")).toHaveLength(1);
+  expect(inspect(lib, "script:desk")).toMatchObject({
+    references: expect.arrayContaining(["shot:still"]),
+  });
+  const copy = pack(lib, join(dir, "Bundle.asd3d"));
+  rmSync(source, { recursive: true });
+  const bundle = loadProject(copy.path);
+  const shot = bundle.get("shot:still");
+  if (shot.kind !== "shot") throw Error();
+  const run = await loadEntries(plan(bundle, shot.data, {}));
+  expect((await run(1)).nodes).toEqual({ seat: { box: 4 }, table: { box: 3 } });
+  writeFileSync(
+    join(bundle.root, "libraries/set/source/scripts/desk/main.ts"),
+    "throw Error('never execute')",
+  );
+  expect(() => loadProject(bundle.root)).toThrow("Library lock mismatch");
+});
+
+test("CLI help points directly to built-in guidance without installing anything", () => {
+  const run = (...args: string[]) =>
+    Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "../src/cli.ts"), ...args],
+      { cwd: dir },
+    );
+  const help = run().stdout.toString();
+  expect(help.split("\n")[0]).toContain("run asd3d skills first");
+  expect(run("--help").stdout.toString()).toBe(help);
+  expect(help).not.toContain("skills install");
+  expect(run("skills", "install").success).toBeFalse();
+  expect(existsSync(join(dir, ".agents"))).toBeFalse();
+  expect(existsSync(join(root, ".agents"))).toBeFalse();
+  const overview = JSON.parse(run("skills", "--json").stdout.toString());
+  expect(overview.workflows).toContainEqual(
+    expect.objectContaining({
+      topic: "baking",
+      alternatives: expect.stringContaining("profile"),
+    }),
+  );
+  const guides = JSON.parse(
+    run("skills", "scenes", "shots", "--json").stdout.toString(),
+  );
+  expect(guides.map((g: { id: string }) => g.id)).toEqual(["scenes", "shots"]);
+  expect(guides[0].content).toContain("## Scenes");
+  expect(guides[1].content).toContain("## Shots");
+  const result = JSON.parse(
+    run("skills", "--search", "rebake", "--json").stdout.toString(),
+  );
+  expect(result.results).toContainEqual(
+    expect.objectContaining({ section: "skills baking" }),
+  );
+});
+
+test("region dependencies are transitive, with shared geometry and lighting", async () => {
+  const { classify, regions, observations } = await import("../src/smart.ts");
+  const scan = observations();
+  scan.add(
+    1,
+    "shot",
+    ["a", "b", "c", "d", "floor", "sun"].map((name) => ({
+      name,
+      kind: name === "sun" ? "light" : "mesh",
+      key: name,
+      material: "",
+      native: false,
+      dependencies: [],
+    })),
+  );
+  const rows = classify(scan.summary(), 1);
+  const plan = regions(rows, {
+    a: { members: ["a"], dependsOn: ["b"] },
+    b: { members: ["b"], dependsOn: ["c"] },
+    c: { members: ["c"] },
+    d: { members: ["d"] },
+  });
+  expect(plan.find((r) => r.id === "a")?.include).toEqual([
+    "a",
+    "b",
+    "c",
+    "floor",
+    "sun",
+  ]);
+  expect(plan.find((r) => r.id === "d")?.include).toEqual([
+    "d",
+    "floor",
+    "sun",
+  ]);
+  expect(() =>
+    regions(rows, { a: { members: ["a"] }, b: { members: ["a"] } }),
+  ).toThrow("Overlapping");
+});
+
+test("shot summaries preserve first changes, late arrivals and downstream motion", async () => {
+  const { observations, classify } = await import("../src/smart.ts");
+  const sample = {
+    name: "actor",
+    kind: "mesh",
+    native: false,
+    key: "base",
+    material: "red",
+    dependencies: [],
+  };
+  const follower = { ...sample, name: "follower", dependencies: ["actor"] };
+  const first = observations(),
+    later = observations(),
+    all = observations();
+  first.add(1, "cover", [sample, follower]);
+  later.add(8, "move", [sample, follower]);
+  later.add(9, "move", [
+    { ...sample, key: "new", material: "blue" },
+    follower,
+    { ...sample, name: "extra" },
+  ]);
+  all.add(1, "cover", first.summary());
+  all.add(8, "move", later.summary());
+  expect(all.summary()).toHaveLength(3);
+  const rows = classify(all.summary(), 3);
+  expect(rows[0]).toMatchObject({
+    reason: "animated material",
+    changedShot: "move",
+    changedAt: 9,
+    count: 3,
+  });
+  expect(rows[1]?.reason).toBe("dynamic dependency actor");
+  expect(rows[2]?.reason).toBe("appears or disappears");
+});
+
+test("failed library refresh restores the locked revision and its consumers", async () => {
+  const { importLibrary } = await import("../src/libraries.ts");
+  const set = init(join(dir, "Set.asd3d"), true);
+  add(loadProject(set), "scene", "shared", {});
+  const pin = importLibrary(root, set, "set");
+  add(loadProject(root), "shot", "extra", { scene: "shared" });
+  const empty = init(join(dir, "Empty.asd3d"), true);
+  expect(() => importLibrary(root, empty, "set", true)).toThrow(
+    "missing scene:shared",
+  );
+  const restored = loadProject(root);
+  expect(restored.libraries[0]?.revision).toBe(pin.revision);
+  expect(restored.closure("shot:extra")).toContain("scene:shared");
+});

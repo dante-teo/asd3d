@@ -6,9 +6,11 @@ Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d 
 
 Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --json` before editing. Only preview, review, profile, benchmark, bake or render trusted projects. These commands execute TypeScript with the user's permissions.
 
+Run `asd3d skills` first for workflows and examples. Combine topics with `asd3d skills scenes shots` or search the embedded API with `asd3d skills --search WORDS --json`.
+
 ## Start here
 
-- [Agent skill](https://raw.githubusercontent.com/dante-teo/asd3d/main/skills/asd3d/SKILL.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.
+- [Workflow guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/workflow.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.
 - [Project instructions](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/AGENTS.md): Compact rules included in newly initialized productions.
 - [Project guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/project.md): Manifests, scene nodes, materials, physics, camera control, review and export.
 - [TypeScript API](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/asd3d.ts): Signatures and types on main. Prefer the project's local asd3d.ts for version-specific questions.
@@ -18,6 +20,7 @@ Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --jso
 - [Eclipse](https://github.com/dante-teo/asd3d/tree/main/examples/Eclipse.asd3d): Two scenes and six shots share a procedural sculpture.
 - [Camera animation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Eclipse.asd3d/shots/orbit/move.ts): One camera patch for a two-second orbit.
 - [Shot checks](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Beacon.asd3d/shots/patrol/shot.json): Check framing, clearance and motion across frames.
+- [Smart lighting regions](https://github.com/dante-teo/asd3d/blob/main/examples/Gallery.asd3d/scenes/hall/scene.json) shows how two groups of meshes contribute light to each other.
 - [Fluid simulation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Fluids.asd3d/scenes/lab/setup.ts): Drive native Mantaflow fire, smoke and water from TypeScript.
 
 ## Optional

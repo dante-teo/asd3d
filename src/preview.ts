@@ -234,30 +234,30 @@ export async function preview(
   }
 }
 
+// macOS recursive file events can be unavailable inside sandboxed shells.
+// Snapshot metadata only, without opening assets or following links.
+export function stamp(dir: string): string {
+  try {
+    return JSON.stringify(
+      readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.name !== ".git" && d.name !== ".DS_Store")
+        .map((d) => {
+          const path = join(dir, d.name);
+          if (d.isDirectory()) return [d.name, stamp(path)];
+          const stat = lstatSync(path);
+          return [d.name, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
+        }),
+    );
+  } catch (error) {
+    return String(error);
+  }
+}
 // Coalesce bursts while a worker is rendering. Every rebuild reloads the
 // complete library and starts a new isolated job, even after a bad edit.
 export async function watchPreview(
   root: string,
   run: (revision: string) => Promise<void>,
 ) {
-  // macOS recursive file events can be unavailable inside sandboxed shells.
-  // Snapshot metadata only, without opening assets or following links.
-  function stamp(dir: string): string {
-    try {
-      return JSON.stringify(
-        readdirSync(dir, { withFileTypes: true })
-          .filter((d) => d.name !== ".git" && d.name !== ".DS_Store")
-          .map((d) => {
-            const path = join(dir, d.name);
-            if (d.isDirectory()) return [d.name, stamp(path)];
-            const stat = lstatSync(path);
-            return [d.name, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
-          }),
-      );
-    } catch (error) {
-      return String(error);
-    }
-  }
   let stopped = false,
     index = 0,
     previous = "";

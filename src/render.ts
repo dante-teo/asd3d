@@ -14,10 +14,9 @@ import { engine, ffmpeg, run, standalone } from "./engine.ts";
 import type { Library } from "./project.ts";
 import type { Shot } from "./schema.ts";
 import { plan, runJob, type Job, type Options } from "./jobs.ts";
+import { dependenciesFor, fingerprint } from "./inputs.ts";
 
-// Project code can read arbitrary project files. Conservatively invalidate all video
-// frames on any source change, even a change outside the declared graph.
-async function fingerprint(lib: Library) {
+async function runtimeDigest() {
   const hash = new Bun.CryptoHasher("sha256").update(version);
   const runtime = import.meta.path.endsWith("/src/render.ts")
     ? [
@@ -30,11 +29,6 @@ async function fingerprint(lib: Library) {
     : [standalone ? process.execPath : import.meta.path];
   for (const file of runtime)
     for await (const data of Bun.file(file).stream()) hash.update(data);
-  for (const file of lib.entries) {
-    const item = Bun.file(join(lib.root, file));
-    hash.update(JSON.stringify([file, item.size]));
-    for await (const data of item.stream()) hash.update(data);
-  }
   return hash.digest("hex");
 }
 
@@ -86,22 +80,30 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
     throw Error("--depth requires PNG output");
   const video = jobs.some((j) => j.video);
   const encoder = video && !opts.sequence ? ffmpeg() : undefined;
-  const digest = video || opts.manifest ? await fingerprint(lib) : undefined;
+  const digest = video || opts.manifest ? await runtimeDigest() : undefined;
   const depth = opts.depth ?? 8;
   mkdirSync(dest, { recursive: true });
   const out = realpathSync(dest);
   const results = [];
   for (const job of jobs) {
     const caches = await loadBakes(lib, job, opts, renderer.commit);
+    const inputs =
+      caches.inputs ??
+      (digest ? await dependenciesFor(lib, "shot:" + job.shot.id) : undefined);
     const hash = new Bun.CryptoHasher("sha256")
       .update(
         JSON.stringify({
           digest,
-          job,
+          settings: job.settings,
+          start: job.start,
+          end: job.end,
+          camera: job.shot.camera,
+          format: job.format,
+          root: job.root,
           renderer,
-          caches,
+          lighting: caches.lighting,
+          simulation: caches.simulation,
           depth,
-          overrides: opts.overrides,
         }),
       )
       .digest("hex")
@@ -118,7 +120,7 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
     let success = false;
     try {
       const metadata = await runJob(
-        { ...job, ...caches, depth, overrides: opts.overrides },
+        { ...job, ...caches, inputs, depth, overrides: opts.overrides },
         work,
         renderer,
         opts,
@@ -139,7 +141,7 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
               work,
               target,
               metadata,
-              hash,
+              fingerprint([hash, inputs, opts.overrides]),
               job.format === "exr" ? 16 : depth,
               !!opts.sequence,
             )
@@ -155,9 +157,8 @@ export async function render(lib: Library, shots: Shot[], opts: Options) {
       });
     } catch (error) {
       if (job.video)
-        throw new Error(
-          `${(error as Error).message}\nFrames retained in ${work}. Retry with --resume.`,
-        );
+        (error as Error).message +=
+          `\nFrames retained in ${work}. Retry with --resume.`;
       throw error;
     } finally {
       close(success && !opts.keepFrames);

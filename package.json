@@ -16,6 +16,7 @@
     "build": "bun build --target=bun --minify src/cli.ts --outfile dist/asd3d",
     "engine": "bun engine/native/build.ts",
     "finder": "bash platform/macos/register.sh",
+    "test:live": "ASD3D_LIVE=1 bun test ./tests/live.test.ts",
     "test:metal": "ASD3D_REQUIRE_METAL=1 bun run test:render",
     "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts ./tests/physics.test.ts ./tests/production.test.ts",
     "compile": "bun build --compile --minify src/cli.ts --outfile dist/asd3d-standalone"

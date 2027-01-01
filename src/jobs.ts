@@ -98,10 +98,20 @@ export type BakeRequest =
       size: number;
       from?: string;
     };
-export type CacheSelection = { lighting?: LightCache; simulation?: string };
+export type CacheSelection = {
+  inputs?: import("./inputs.ts").Inputs;
+  lighting?: LightCache;
+  simulation?: string;
+};
 
 export type Analysis = {
-  kind: "review" | "profile";
+  kind: "review" | "profile" | "lighting";
+  regionBake?: {
+    targets: string[];
+    include: string[];
+    size: number;
+    samples: number;
+  };
   frames: number[];
   object?: string;
   at?: [number, number];
@@ -129,6 +139,8 @@ export type JobInputs = Job &
   };
 type Renderer = ReturnType<typeof engine>;
 export type Work = JobInputs & {
+  interactive?: boolean;
+  progress?: { stage: string; frame?: number };
   work: string;
   device: "cpu" | "metal";
   renderer: Renderer;
@@ -150,7 +162,7 @@ export function selectDevice(
   return selected;
 }
 
-function workerCommand(file: string) {
+export function workerCommand(file: string) {
   const cli = standalone
     ? [process.execPath]
     : [
@@ -160,6 +172,22 @@ function workerCommand(file: string) {
           : import.meta.path,
       ];
   return [...cli, "--worker", file];
+}
+
+export function workerRequest(
+  job: JobInputs,
+  work: string,
+  renderer: Renderer,
+  opts: Options,
+): Work {
+  return {
+    ...job,
+    work,
+    renderer,
+    device: selectDevice(job, renderer.device),
+    verbose: opts.verbose,
+    resume: job.video && !!opts.resume,
+  };
 }
 
 // Both renders and bakes run trusted code in an isolated process. Only the
@@ -172,22 +200,23 @@ export async function runJob(
 ) {
   const input = join(work, "job.json"),
     done = join(work, "done.json");
-  const request: Work = {
-    ...job,
-    work,
-    renderer,
-    device: selectDevice(job, renderer.device),
-    verbose: opts.verbose,
-    resume: job.video && !!opts.resume,
-  };
+  const request = workerRequest(job, work, renderer, opts);
   try {
     rmSync(done, { force: true });
     writeFileSync(input, JSON.stringify(request));
-    await run(workerCommand(input), job.root, !!opts.verbose, !!opts.json);
-    return JSON.parse(readFileSync(done, "utf8")) as { atlas?: Atlas } & Record<
-      string,
-      unknown
-    >;
+    try {
+      await run(workerCommand(input), job.root, !!opts.verbose, !!opts.json);
+    } catch (error) {
+      if (await Bun.file(done).exists()) {
+        const { diagnostic } = await Bun.file(done).json();
+        if (diagnostic) Object.assign(error as Error, { diagnostic });
+      }
+      throw error;
+    }
+    return JSON.parse(readFileSync(done, "utf8")) as {
+      atlas?: Atlas;
+      assetIds?: string[];
+    } & Record<string, unknown>;
   } finally {
     rmSync(input, { force: true });
     rmSync(done, { force: true });

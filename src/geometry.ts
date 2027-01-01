@@ -126,6 +126,7 @@ export function compiler() {
     options: {
       device?: "cpu" | "metal";
       lighting?: LightCache;
+      excludedNative?: Set<string>;
       cache?: CachedFrame;
       cameraOptional?: boolean;
       hairDensity?: number;
@@ -520,7 +521,12 @@ export function compiler() {
       return ob;
     }
     let sky = false;
-    async function visit(list: Nodes, prefix = "", parent?: string) {
+    async function visit(
+      list: Nodes,
+      prefix = "",
+      parent?: string,
+      excluded = false,
+    ) {
       for (const [key, n] of Object.entries(list)) {
         const name = prefix + key;
         const outer = owner,
@@ -547,7 +553,15 @@ export function compiler() {
         )
           return;
         if ("native" in n) {
-          programs.push(n.native);
+          const skip = options.excludedNative;
+          if (skip && (excluded || n.bake === false)) {
+            programs.push(async (b) => {
+              const before = new Set(await b.get<string[]>("data.objects"));
+              await n.native(b);
+              for (const created of await b.get<string[]>("data.objects"))
+                if (!before.has(created)) skip.add(created);
+            });
+          } else programs.push(n.native);
           return;
         }
         if ("world" in n) {
@@ -802,7 +816,7 @@ export function compiler() {
             }
           } else if ("group" in n) {
             ob = object(name, null);
-            await visit(n.group, name + ".", ob);
+            await visit(n.group, name + ".", ob, excluded || n.bake === false);
           } else if ("model" in n) {
             ob = object(name, null);
             const { scene: root, flipV } = await model(
