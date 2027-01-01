@@ -1,4 +1,8 @@
-asd3d brings portable TypeScript scenes, shot review and native rendering to Apple silicon Macs.
+asd3d 0.1.1 reuses the Blender scene across compatible animation frames. Render the whole shot in one command to use it automatically. Existing TypeScript projects need no changes.
+
+- Keep cameras, materials, rigs and geometry in memory across frames. Native callbacks that need a clean scene still work.
+- Preserve native overrides, camera projection and skin weights as scenes change.
+- Remove obsolete volume grids during long renders to limit temporary disk usage.
 
 ## Install with Homebrew
 
