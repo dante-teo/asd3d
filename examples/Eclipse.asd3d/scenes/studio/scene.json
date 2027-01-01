@@ -1,0 +1,5 @@
+{
+  "id": "studio",
+  "script": "setup.ts",
+  "uses": ["asset:ribbons", "asset:rangefinder"]
+}

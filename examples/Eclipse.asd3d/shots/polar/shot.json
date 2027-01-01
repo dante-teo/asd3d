@@ -1,0 +1,6 @@
+{
+  "id": "polar",
+  "scene": "scene:corona",
+  "type": "image",
+  "script": "setup.ts"
+}

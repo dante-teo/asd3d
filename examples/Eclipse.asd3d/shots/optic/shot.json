@@ -1,0 +1,6 @@
+{
+  "id": "optic",
+  "scene": "scene:studio",
+  "type": "image",
+  "script": "setup.ts"
+}

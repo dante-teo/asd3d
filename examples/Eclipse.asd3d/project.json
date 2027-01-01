@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Eclipse",
+  "defaults": {
+    "width": 1440,
+    "height": 810,
+    "samples": 24,
+    "fps": 24
+  }
+}

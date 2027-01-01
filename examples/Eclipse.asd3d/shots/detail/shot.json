@@ -1,0 +1,8 @@
+{
+  "id": "detail",
+  "scene": "scene:corona",
+  "type": "image",
+  "width": 960,
+  "height": 960,
+  "script": "setup.ts"
+}

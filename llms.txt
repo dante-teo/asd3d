@@ -1,0 +1,29 @@
+# asd3d
+
+> Open-source TypeScript CLI for 3D product photography, animation and automated shot review on Apple silicon Macs. A portable .asd3d directory combines JSON manifests, local assets and typed scenes. A native Blender build renders with Cycles or EEVEE without a Python runtime.
+
+Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d doctor --json`. Cycles runs on CPU or Metal. EEVEE needs Metal. Outputs include stills, numbered PNG frames and silent H.264 MP4 video.
+
+Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --json` before editing. Only preview, review, profile, benchmark, bake or render trusted projects. These commands execute TypeScript with the user's permissions.
+
+## Start here
+
+- [Agent skill](https://raw.githubusercontent.com/dante-teo/asd3d/main/skills/asd3d/SKILL.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.
+- [Project instructions](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/AGENTS.md): Compact rules included in newly initialized productions.
+- [Project guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/project.md): Manifests, scene nodes, materials, physics, camera control, review and export.
+- [TypeScript API](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/asd3d.ts): Signatures and types on main. Prefer the project's local asd3d.ts for version-specific questions.
+
+## Examples
+
+- [Eclipse](https://github.com/dante-teo/asd3d/tree/main/examples/Eclipse.asd3d): Two scenes and six shots share a procedural sculpture.
+- [Camera animation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Eclipse.asd3d/shots/orbit/move.ts): One camera patch for a two-second orbit.
+- [Shot checks](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Beacon.asd3d/shots/patrol/shot.json): Check framing, clearance and motion across frames.
+- [Fluid simulation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Fluids.asd3d/scenes/lab/setup.ts): Drive native Mantaflow fire, smoke and water from TypeScript.
+
+## Optional
+
+- [English](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.md): Installation, production workflow and delivery.
+- [简体中文](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.zh-CN.md): 安装、镜头制作与交付。
+- [日本語](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.ja.md): インストール、ショット制作、納品。
+- [Source build](https://raw.githubusercontent.com/dante-teo/asd3d/main/engine/README.md): Pinned native engine and build requirements.
+- [Repository](https://github.com/dante-teo/asd3d): Source code and GPL-3.0-or-later license.
