@@ -76,6 +76,30 @@ open Film.renders/turn.mp4
 
 </details>
 
+## Afterglow · 智能烘焙
+
+[![上排为 Annabelle，下排为 Cycles。左侧不烘焙，右侧复用烘焙贴图](docs/images/afterglow-grid.webp)](docs/images/afterglow-grid.mp4)
+
+[观看四画面对比视频 (MP4)](docs/images/afterglow-grid.mp4) · 画面中的渲染时间不含 51.6 秒的烘焙时间
+
+Cycles 只需为 44 片花瓣烘焙一次光照。Annabelle 通过 Metal 逐帧渲染振翅的蝴蝶、飘动的花粉和水波，保留金边和露珠上随视角变化的反光。
+
+**完整导出 192 帧** · M1 Max · Metal · 1280 × 720 · 每像素 12 次采样
+
+| 引擎 | 不烘焙 | 复用烘焙贴图 | 含首次烘焙 |
+| --- | ---: | ---: | ---: |
+| Annabelle | 136.6 s | 70.0 s | 121.6 s |
+| Cycles | 518.3 s | 465.1 s | 516.7 s |
+
+复用光照贴图后，Annabelle 导出耗时减少 48.7%，Cycles 减少 10.3%。首次烘焙耗时 51.6 秒，花瓣的阴影更深。两款引擎的图像差异均超过示例设定的 0.05 阈值。每组运行一次。
+
+[Afterglow.asd3d](examples/Afterglow.asd3d) · [单独观看成片 · 1280 × 720 · 24 fps](docs/images/afterglow.mp4) · [对比速度和画质](docs/afterglow.md)
+
+```sh
+asd3d bake examples/Afterglow.asd3d --scene pond --smart --device metal --size 2048 --samples 32
+asd3d render examples/Afterglow.asd3d --shot flight --engine annabelle --device metal --baked
+```
+
 ## 镜头清单
 
 **一个项目，两套布景，六个镜头。** [Eclipse](examples/Eclipse.asd3d) 把抽象片头与黑金配色的旁轴相机广告放在同一个项目里。上图环绕深色球体的[十二条金属飘带](examples/Eclipse.asd3d/assets/ribbons/build.ts)，在下图中成了相机的背景。

@@ -1,0 +1,1 @@
+{ "id": "pond", "script": "setup.ts", "uses": ["asset:brooch", "asset:lily"] }

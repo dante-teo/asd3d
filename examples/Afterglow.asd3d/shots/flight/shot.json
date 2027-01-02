@@ -1,0 +1,12 @@
+{
+  "id": "flight",
+  "scene": "scene:pond",
+  "type": "video",
+  "start": 1,
+  "end": 192,
+  "script": "animate.ts",
+  "checks": [
+    { "check": "camera", "maxMove": 0.26, "maxTurn": 3, "maxLens": 1, "maxFocus": 0.22 },
+    { "check": "framing", "subject": "brooch.heart", "margin": 0.05 }
+  ]
+}

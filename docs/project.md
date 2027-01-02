@@ -398,6 +398,15 @@ For native image and environment texture nodes, declare the asset in `uses` and 
 
 If a previously baked mesh must stay live, set `bake: false` on the node or the native callback that creates it. A dry run reports `stale-lightmap` for the old receiver. If `render --baked` reports `Stale lighting bake at NAME`, rerun the smart bake to update coverage before retrying playback.
 
+### Keep motion live during smart playback
+
+The [Afterglow flight shot](../examples/Afterglow.asd3d/shots/flight/animate.ts) shows two ways to animate a shot while reusing a validated scene.
+
+- **Pollen** uses fixed point coordinates and radii. Animate the whole cloud with `at`, `rotate` and `scale`. Editing individual coordinates or radii triggers a geometry check.
+- **Camera** motion uses a coordinate target and a positive `aperture`. Omit `focus` to follow the distance to the target, or animate a numeric focus distance. Keep the same camera fields across frames. Switching depth of field on or off changes the command layout. A named target, named focus, `fit` or `landmarks` requires scene evaluation.
+
+See the [Afterglow benchmark](afterglow.md#repeat-the-full-movie-comparison) for how to check scene reuse and compilation time.
+
 ### Bake a texture
 
 Use `--object` with a scene to bake a single map. Use the full object name, including its groups. The mesh needs UVs. This writes a separate EXR and leaves the lighting index untouched. Read `path` from the JSON result.

@@ -1,10 +1,39 @@
 import { expect, test } from "bun:test";
-import { orbit, track, smooth, lerp, type Nodes } from "../runtime/asd3d.ts";
+import {
+  orbit,
+  track,
+  smooth,
+  lerp,
+  type Changes,
+  type Nodes,
+} from "../runtime/asd3d.ts";
 import { applyShot, validateNodes, loadEntries } from "../src/nodes.ts";
 import { plan, selectDevice } from "../src/jobs.ts";
 import { loadProject } from "../src/project.ts";
 import { compiler } from "../src/geometry.ts";
 import { renderEngine } from "../src/schema.ts";
+import { motionLayout } from "../src/smartMotion.ts";
+
+test("smart playback tracks focus and cloud motion but rechecks geometry", () => {
+  const scene: Nodes = {
+    eye: { camera: [0, -5, 2], aperture: 0.04, focus: 5 },
+    dust: { points: [[0, 0, 1]], radius: 0.05, at: [0, 0, 0] },
+  };
+  const base = motionLayout(scene, 12)!;
+  const change = (patch: Changes) => motionLayout(applyShot(scene, patch), 12);
+  for (const eye of [{ focus: 2 }, { aperture: 0.1 }]) {
+    const next = change({ eye })!;
+    expect(next.key).toBe(base.key);
+    expect(next.poses.get("eye")).not.toBe(base.poses.get("eye"));
+  }
+  const moved = change({ dust: { at: [1, 0, 0] } })!;
+  expect(moved.key).toBe(base.key);
+  expect(moved.poses.get("dust")).not.toBe(base.poses.get("dust"));
+  expect(change({ dust: { radius: 0.1 } })!.key).not.toBe(base.key);
+  expect(change({ dust: { points: [[1, 0, 1]] } })!.key).not.toBe(base.key);
+  expect(change({ eye: { aperture: 0 } })!.key).not.toBe(base.key);
+  expect(change({ eye: { focus: "dust" } })).toBeUndefined();
+});
 
 test("patches are shallow, leave the source intact and diagnose invalid targets", () => {
   const base: Nodes = {

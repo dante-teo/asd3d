@@ -762,7 +762,12 @@ const motionScene = `
       export default scene(({frame,baked})=>{
         vertices[1][0]=1
         return {
-          main:{camera:[frame*.1,-5,2]},
+          main:{
+            camera:[frame===5 ? .5 : .3,-5,2],
+            aperture:frame===4 ? .25 : .04,
+            focus:frame===4 ? 2 : 5
+          },
+          dust:{points:[[0,0,.65],[.3,0,.65]],radius:.08,at:[frame*.1,0,0]},
           stage:{group:{tile:{mesh:vertices,faces:[[0,1,2]]}},at:[0,0,0]},
           actor:{box:.4,at:[frame===4?1:0,0,.3]},
           lamp:{light:[1,-3,3],power:200}
