@@ -12,15 +12,15 @@ Use `asd3d skills render delivery` for performance reports, progress events and 
 
 ## Start here
 
-- [Workflow guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/workflow.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.
+- [Workflow guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/PRODUCT.md): Inspect dependencies, make a shot variation, preview frames and verify delivery.
 - [Project instructions](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/AGENTS.md): Compact rules included in newly initialized productions.
-- [Project guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/project.md): Manifests, scene nodes, materials, physics, camera control, review and export.
+- [Project guide](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/DESIGNS.md): Manifests, scene nodes, materials, physics, camera control, review and export.
 - [TypeScript API](https://raw.githubusercontent.com/dante-teo/asd3d/main/runtime/asd3d.ts): Signatures and types on main. Prefer the project's local asd3d.ts for version-specific questions.
 
 ## Examples
 
-- [Lumi previews](https://github.com/dante-teo/asd3d/blob/main/docs/project.md#lumi-previews) covers studio, flat and MatCap lighting, wireframe, X-ray and scene reuse.
-- [Afterglow](https://github.com/dante-teo/asd3d/blob/main/docs/afterglow.md) compares full movie exports with live and smart-baked lighting in Annabelle and Cycles.
+- [Lumi previews](https://github.com/dante-teo/asd3d/blob/main/docs/DESIGNS.md#lumi-previews) covers studio, flat and MatCap lighting, wireframe, X-ray and scene reuse.
+- [Afterglow](https://github.com/dante-teo/asd3d/blob/main/docs/PRODUCT.md#afterglow) compares full movie exports with live and smart-baked lighting in Annabelle and Cycles.
 - [Eclipse](https://github.com/dante-teo/asd3d/tree/main/examples/Eclipse.asd3d): Two scenes and six shots share a procedural sculpture.
 - [Camera animation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Eclipse.asd3d/shots/orbit/move.ts): One camera patch for a two-second orbit.
 - [Shot checks](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Beacon.asd3d/shots/patrol/shot.json): Check framing, clearance and motion across frames.
@@ -29,10 +29,8 @@ Use `asd3d skills render delivery` for performance reports, progress events and 
 
 ## Optional
 
-- [Lumi diagnostics](https://github.com/dante-teo/asd3d/blob/main/engine/lumi.md#diagnosing-reuse) explains frame traces, CPU projection reuse, Metal uploads and sparse volume limits.
-- [Lumi measurements](https://github.com/dante-teo/asd3d/blob/main/engine/benchmarks.md#lumi-preview-measurements) compares first-frame and warm preview costs on the M1 Max.
+- [Lumi diagnostics](https://github.com/dante-teo/asd3d/blob/main/docs/ARCHITECTURE.md#diagnosing-reuse) explains frame traces, CPU projection reuse, Metal uploads and sparse volume limits.
+- [Lumi measurements](https://github.com/dante-teo/asd3d/blob/main/docs/ARCHITECTURE.md#lumi-preview-measurements) compares first-frame and warm preview costs on the M1 Max.
 - [English](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.md): Installation, production workflow and delivery.
-- [简体中文](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.zh-CN.md): 安装、镜头制作与交付。
-- [日本語](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.ja.md): インストール、ショット制作、納品。
-- [Source build](https://raw.githubusercontent.com/dante-teo/asd3d/main/engine/README.md): Pinned native engine and build requirements.
+- [Source build](https://raw.githubusercontent.com/dante-teo/asd3d/main/docs/ARCHITECTURE.md): Pinned native engine and build requirements.
 - [Repository](https://github.com/dante-teo/asd3d): Source code and GPL-3.0-or-later license.

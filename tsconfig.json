@@ -10,5 +10,5 @@
     "noEmit": true,
     "types": ["bun"]
   },
-  "include": ["src", "engine", "tests", "runtime", "examples"]
+  "include": ["src", "engine", "tests", "acceptance", "runtime", "examples"]
 }

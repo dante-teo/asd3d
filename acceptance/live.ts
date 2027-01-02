@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { init } from "../src/create.ts";
 import { interactivePreview } from "../src/interactive.ts";
 
-test.skipIf(!process.env.ASD3D_LIVE)(
+test(
   "interactive clients share evaluated selection and live worker revisions",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-live-test-"));
@@ -68,7 +68,7 @@ test.skipIf(!process.env.ASD3D_LIVE)(
 );
 
 for (const engine of ["cycles", "lumi"] as const)
-  test.skipIf(!process.env.ASD3D_LIVE)(
+  test(
     `interactive ${engine} still previews use the requested frame`,
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "asd3d-still-"));

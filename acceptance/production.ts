@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { metalTest } from "./metal.ts";
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +14,6 @@ import { join } from "node:path";
 import { PNG } from "pngjs";
 import { init } from "../src/create.ts";
 
-const integration = test.skipIf(!process.env.ASD3D_INTEGRATION);
 function cli(...args: string[]) {
   const result = Bun.spawnSync([
     process.execPath,
@@ -54,7 +54,7 @@ function fixture(
   }
 }
 
-integration(
+test(
   "progress covers slow and failed imports before any frame completes",
   () => {
     fixture(
@@ -102,7 +102,7 @@ integration(
   20000,
 );
 
-integration(
+test(
   "render graph queries use evaluated modifiers, subframes, masks and a directed camera",
   () => {
     fixture(
@@ -306,7 +306,7 @@ integration(
   90000,
 );
 
-integration(
+test(
   "poses, IK, transferred weights, shape keys, native strands and linked data",
   () => {
     fixture(
@@ -379,7 +379,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "verified 16-bit delivery rejects substituted PNGs and repairs just that cached frame",
   () => {
     fixture(
@@ -439,7 +439,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "landmark fit, real shader stacks, outline, SVG, image planes and decals",
   () => {
     fixture(
@@ -518,7 +518,7 @@ for (const [engine, device] of [
   ["lumi", "cpu"],
   ...(process.env.ASD3D_REQUIRE_METAL ? [["lumi", "metal"]] : []),
 ] as const)
-  integration(
+  test(
     `${engine} ${device} persistent renders match isolated frames after rig, morph, material and mesh edits`,
     () => {
       fixture(
@@ -578,7 +578,7 @@ for (const [engine, device] of [
     60000,
   );
 
-integration(
+test(
   "smart lighting scans every shot, traces native meshes and constraints and only rebakes affected regions",
   () => {
     const source = `
@@ -712,7 +712,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "resume compares evaluated dependencies and reports native fallbacks and source locations",
   () => {
     const source = `export default ({frame})=>({
@@ -788,7 +788,7 @@ const motionScene = `
         }
       })`;
 
-integration(
+test(
   "bake comparisons align progress, warmup, preview pixels and live fallback",
   () => {
     fixture(motionScene, (root) => {
@@ -902,7 +902,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "smart sequences retain live motion and recheck changed receivers before rendering",
   () => {
     const source = motionScene;
@@ -950,7 +950,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "native shader writes and reads invalidate a retained lighting scene",
   () => {
     fixture(
@@ -1020,7 +1020,7 @@ integration(
   30000,
 );
 
-integration(
+test(
   "shader references cannot bypass native pose overrides during smart playback",
   () => {
     fixture(
@@ -1095,10 +1095,9 @@ integration(
   30000,
 );
 
-integration(
+metalTest(
   "Annabelle reuses unchanged inputs across native resets and notices same-size texture edits",
   () => {
-    if (cli("doctor").renderer.device !== "metal") return;
     const png = (r: number, b: number) => {
       const image = new PNG({ width: 2, height: 2 });
       for (let i = 0; i < 16; i += 4) image.data.set([r, 0, b, 255], i);
@@ -1179,7 +1178,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "Lumi retains geometry, rebinds camera motion and refreshes in-place edits",
   () => {
     fixture(
@@ -1258,7 +1257,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "Lumi reads texture assets, honors per-shot shading and supports a custom MatCap",
   () => {
     fixture(
@@ -1329,7 +1328,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "Lumi applies X-ray after the glTF material mask",
   () => {
     fixture(
@@ -1436,7 +1435,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "Lumi CPU projects a mesh once across opaque and transparent groups",
   () => {
     fixture(

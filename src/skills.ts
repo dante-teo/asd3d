@@ -1,6 +1,6 @@
 // @ts-expect-error Bun embeds the project API as text.
 import api from "../runtime/asd3d.ts" with { type: "text" };
-import guide from "../docs/project.md" with { type: "text" };
+import guide from "../docs/DESIGNS.md" with { type: "text" };
 import setup from "../runtime/starter.txt" with { type: "text" };
 import animate from "../runtime/animate.txt" with { type: "text" };
 

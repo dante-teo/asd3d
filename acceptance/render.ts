@@ -1,5 +1,6 @@
 import { PNG } from "pngjs";
 import { expect, test } from "bun:test";
+import { metalTest } from "./metal.ts";
 import {
   existsSync,
   mkdirSync,
@@ -13,8 +14,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { framePath } from "../src/cache.ts";
 
-// Opt-in. Uses the real ray tracer and FFmpeg processes via the same CLI as users.
-const integration = test.skipIf(!process.env.ASD3D_INTEGRATION);
 function run(args: string[], fail = false) {
   const p = Bun.spawnSync(args);
   if (p.success === fail)
@@ -34,7 +33,7 @@ const probe = (file: string) =>
 const json = (file: string, data: unknown) =>
   writeFileSync(file, JSON.stringify(data));
 
-integration(
+test(
   "procedural asset, image, silent video, nonzero timeline, frame reuse and failure recovery",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-render-"));
@@ -187,7 +186,7 @@ export default shot(({fps,start,end,use,asset,t})=>{
   120000,
 );
 
-integration(
+test(
   "shared OBJ and glTF assets for independent JPG and EXR shots",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-native-"));
@@ -273,7 +272,7 @@ export default {
   120000,
 );
 
-integration(
+test(
   "explicit camera overrides frame cuts while unpinned shots follow them",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-camera-"));
@@ -327,7 +326,7 @@ export default ({frame})=>({
   120000,
 );
 
-integration(
+test(
   "textured binary glTF with an embedded animation renders at shot time",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-texture-"));
@@ -465,7 +464,7 @@ integration(
   30000,
 );
 
-integration(
+test(
   "nested geometry, custom triangles, textures, tubes and typeface text reach their expected pixels",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-shapes-"));
@@ -529,7 +528,7 @@ integration(
   30000,
 );
 
-integration(
+test(
   "native build, runtime discovery, modifiers, keyframes and operators",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-native-"));
@@ -677,7 +676,7 @@ export default scene({
   120000,
 );
 
-integration(
+test(
   "TypeScript reads geometry, writes custom data, queries a ray and poses a rig",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-rna-"));
@@ -780,7 +779,7 @@ export default scene({
   120000,
 );
 
-integration(
+test(
   "native rigid, cloth and soft-body solvers advance in a single-frame preview",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-physics-"));
@@ -843,7 +842,7 @@ export default scene(({frame})=>({
   120000,
 );
 
-integration(
+test(
   "the declared engine and samples reach the native scene, with no CPU fallback for Annabelle",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-engines-"));
@@ -910,7 +909,6 @@ export default scene(({engine,samples})=>({
       expect(lumi.engine).toBe("Lumi");
       expect(lumi.device).toBe(doctor.renderer.lumiDevice);
       expect(lumi.hardware.length).toBeGreaterThan(0);
-      if (process.env.ASD3D_REQUIRE_METAL) expect(lumi.device).toBe("metal");
       if (doctor.renderer.device === "metal") {
         for (const name of ["annabelle", "cycles"]) {
           const [result] = JSON.parse(
@@ -950,7 +948,7 @@ export default scene(({engine,samples})=>({
   120000,
 );
 
-integration(
+test(
   "the bundled Mantaflow example renders volumes and liquid through the CLI",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-flow-"));
@@ -996,7 +994,7 @@ integration(
   180000,
 );
 
-integration(
+test(
   "native topology, fonts, shader graphs, lights and compositing survive a CPU render",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-graph-"));
@@ -1097,7 +1095,7 @@ export default scene({
   120000,
 );
 
-integration(
+test(
   "a single Cycles atlas serves two shots, keeps the actor live and rejects stale static geometry",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-baking-"));
@@ -1105,7 +1103,6 @@ integration(
     try {
       const doctor = JSON.parse(run(cli("doctor")));
       const gpu = doctor.renderer.device === "metal";
-      if (process.env.ASD3D_REQUIRE_METAL) expect(gpu).toBeTrue();
       run(cli("init", root));
       const scene = join(root, "scenes/studio/setup.ts");
       const source = `
@@ -1266,7 +1263,7 @@ export default shot(({t})=>({actor:{at:[1.4*t-.7,0,1]},main:{camera:[-.2,-4,1]}}
   180000,
 );
 
-integration(
+test(
   "baked water, smoke and fire replay from disk across engines without a live solve",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-simulation-"));
@@ -1332,7 +1329,7 @@ integration(
   180000,
 );
 
-integration(
+test(
   "persistent dynamics use one native timeline and replay rigid, cloth and soft-body results",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-solver-bake-"));
@@ -1452,7 +1449,7 @@ export default scene({
   120000,
 );
 
-integration(
+test(
   "a video resets native scene state and reloads changing volume grids across frames",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-volume-"));
@@ -1516,7 +1513,7 @@ export default scene(({frame})=>({
   120000,
 );
 
-integration(
+test(
   "Cycles bakes all twelve texture passes and transfers high detail to an active mesh",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-textures-"));
@@ -1680,7 +1677,7 @@ export default scene(({root})=>({
   180000,
 );
 
-integration(
+test(
   "cached evaluated meshes and opt-in native lighting callbacks honor the frame context",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-evaluated-"));
@@ -1771,7 +1768,7 @@ export default scene(({task,simCache,baked,frame})=>({
   120000,
 );
 
-integration(
+test(
   "a cached constraint follows its animated target across bake frames",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-follow-"));
@@ -1808,10 +1805,9 @@ export default scene(({frame}) => ({
   30000,
 );
 
-integration(
+metalTest(
   "Annabelle reflects unseen emitters and metals, refreshing on geometry and light changes",
   () => {
-    if (JSON.parse(run(cli("doctor"))).renderer.device !== "metal") return;
     const dir = mkdtempSync(join(tmpdir(), "asd3d-annabelle-"));
     const root = join(dir, "Mirror.asd3d");
     try {
@@ -1877,10 +1873,9 @@ export default shot(({frame})=>frame===4 ? {
   120000,
 );
 
-integration(
+metalTest(
   "Annabelle respects independent diffuse and glossy visibility on rough mixed surfaces",
   () => {
-    if (JSON.parse(run(cli("doctor"))).renderer.device !== "metal") return;
     const dir = mkdtempSync(join(tmpdir(), "asd3d-visibility-"));
     const root = join(dir, "Visibility.asd3d");
     try {

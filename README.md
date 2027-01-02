@@ -1,10 +1,9 @@
 <div align="center">
   <img src="docs/images/asd3d.svg" width="104" alt="asd3d aperture and cube">
   <h1>asd3d</h1>
-  <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
   <p><strong>Build the set once. Shoot the whole campaign in TypeScript.</strong></p>
   <p>Open-source TypeScript CLI for 3D rendering and animation with Lumi, Cycles and Annabelle on Apple silicon Macs.</p>
-  <p><a href="#first-render">Quick start</a> · <a href="#shot-list">Eclipse walkthrough</a> · <a href="#ai-agents">AI agents</a> · <a href="docs/project.md">Project guide</a> · <a href="#faq">FAQ</a> · <a href="docs/workflow.md">Workflow guide</a></p>
+  <p><a href="#first-render">Quick start</a> · <a href="#shot-list">Eclipse walkthrough</a> · <a href="#ai-agents">AI agents</a> · <a href="docs/DESIGNS.md">Project guide</a> · <a href="#faq">FAQ</a> · <a href="docs/PRODUCT.md">Product and workflow</a></p>
 </div>
 
 [![Eclipse — a dark sphere surrounded by a vortex of corrugated blue metal, gold filaments and sparks](docs/images/eclipse.jpg)](examples/Eclipse.asd3d)
@@ -16,7 +15,7 @@
   <sub><strong>ECLIPSE</strong> · <a href="examples/Eclipse.asd3d/shots/poster">Original</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/polar">Polar</a> &nbsp; / &nbsp; <a href="examples/Eclipse.asd3d/shots/detail">Macro</a> · Rendered in asd3d with Cycles on CPU</sub>
 </p>
 
-**asd3d is a command-line tool for 3D photography and animation on Apple silicon Macs.** Name the objects in your scene, describe what changes in each shot, preview them with [Lumi](docs/project.md#lumi-previews), then render with Blender’s Cycles or Annabelle. Bun runs the TypeScript. The native renderer needs no Python runtime.
+**asd3d is a command-line tool for 3D photography and animation on Apple silicon Macs.** Name the objects in your scene, describe what changes in each shot, preview them with [Lumi](docs/DESIGNS.md#lumi-previews), then render with Blender’s Cycles or Annabelle. Bun runs the TypeScript. The native renderer needs no Python runtime.
 
 Keep the models, lighting, camera moves and shot list together in a single `.asd3d` folder. Hand that folder to a collaborator, review a lighting change in Git, or ask an AI agent to try a different lens on just one shot.
 
@@ -32,6 +31,26 @@ asd3d doctor
 > [!IMPORTANT]
 > **Only run trusted project code.** Inspection, schema lookup and validation don't execute project TypeScript. Preview, review, profile, benchmark, bake and render run it with your permissions. Each shot gets a fresh Bun process.
 
+<details>
+<summary>简体中文 · 日本語</summary>
+
+**简体中文**　asd3d 是面向 Apple 芯片 Mac 的 3D 渲染和动画命令行工具。用上面的 Homebrew 命令安装后，按下方步骤创建项目并渲染第一张图片。只运行可信项目的代码。检查项目结构和验证清单不会执行项目脚本，预览和渲染会以你的权限执行 TypeScript。
+
+**日本語**　asd3d は Apple シリコン搭載 Mac 向けの 3D レンダリングとアニメーションのための CLI です。上の Homebrew コマンドでインストールし、次の手順でプロジェクトを作成して最初の画像をレンダリングします。構成の確認と検証ではスクリプトは実行されません。プレビューとレンダリングでは利用者の権限で TypeScript が実行されるため、信頼できるプロジェクトだけを使用してください。
+
+</details>
+
+### Start a new project
+
+```sh
+asd3d init Film.asd3d
+asd3d validate Film.asd3d
+asd3d render Film.asd3d --shot poster --scale 25 --samples 2
+open Film.renders/poster.png
+```
+
+You should see a porcelain ring on a coral floor. The preview uses quarter-size dimensions and two samples per pixel. The project’s quality settings stay intact.
+
 ### Render the cover
 
 From the root of this repository, run the following commands. Use `./asd3d` for a [source build](#build-from-source).
@@ -45,16 +64,7 @@ open examples/Eclipse.renders/poster.png
 Add `--scale 25 --samples 2` for a quick lighting test. Use `--all` in place of `--shot poster` to render the complete six-shot campaign.
 
 <details>
-<summary><strong>Start a new project from scratch</strong></summary>
-
-```sh
-asd3d init Film.asd3d
-asd3d validate Film.asd3d
-asd3d render Film.asd3d --shot poster --scale 25 --samples 2
-open Film.renders/poster.png
-```
-
-You should see a porcelain ring on a coral floor. The preview uses quarter-size dimensions and two samples per pixel. The project’s quality settings stay intact.
+<summary><strong>Animate the starter project</strong></summary>
 
 Open `Film.asd3d/shots/turn/animate.ts`. This is the entire animation.
 
@@ -93,7 +103,7 @@ Cycles bakes the light on 44 petals once. Annabelle renders the moving wings, po
 
 Reusing the lightmap cut export time by **48.7% in Annabelle** and **10.3% in Cycles**. The 51.6 s bake almost erased the Cycles saving on the first export. Baked petals have deeper shadows. Both engines exceeded the example’s 0.05 image difference threshold. One run per configuration.
 
-[Afterglow.asd3d](examples/Afterglow.asd3d) · [Solo film · 1280 × 720 · 24 fps](docs/images/afterglow.mp4) · [Measure speed and image quality](docs/afterglow.md)
+[Afterglow.asd3d](examples/Afterglow.asd3d) · [Solo film · 1280 × 720 · 24 fps](docs/images/afterglow.mp4) · [Measure speed and image quality](docs/PRODUCT.md#afterglow)
 
 ```sh
 asd3d bake examples/Afterglow.asd3d --scene pond --smart --device metal --size 2048 --samples 32
@@ -175,7 +185,7 @@ The original orbit keeps its timing and camera path. The two takes still share t
 
 ## AI agents
 
-Run `asd3d skills` first for workflows and examples. Read related guides in one call with `asd3d skills scenes shots`. See the [workflow guide](docs/workflow.md) or [llms.txt](llms.txt) for more detail.
+Run `asd3d skills` first for workflows and examples. Read related guides in one call with `asd3d skills scenes shots`. See the [workflow guide](docs/PRODUCT.md) or [llms.txt](llms.txt) for more detail.
 
 Give an agent a shot brief with a clear boundary and a way to check its work.
 
@@ -203,7 +213,7 @@ The [Beacon patrol](examples/Beacon.asd3d/shots/patrol/shot.json) shows how to t
 asd3d review examples/Beacon.asd3d --shot patrol --subframes 2 --json
 ```
 
-That checks 48 frames and 47 midpoints. A failed or undersampled check returns exit code 2. Use a [preview](docs/project.md#preview-and-delivery) to judge the lighting and composition.
+That checks 48 frames and 47 midpoints. A failed or undersampled check returns exit code 2. Use a [preview](docs/DESIGNS.md#preview-and-delivery) to judge the lighting and composition.
 
 ## From preview to delivery
 
@@ -212,9 +222,9 @@ In a new project created with `asd3d init Film.asd3d`, `Film.asd3d` holds the so
 | Goal | Command |
 | --- | --- |
 | Check landscape and portrait framing | `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --sizes 480x270,270x480` |
-| Scrub and inspect objects in a [shared preview](docs/project.md#share-an-interactive-session) | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
-| Track [render progress and ETA](docs/project.md#cli-results-and-errors) on stderr | `asd3d render Film.asd3d --shot turn --progress --json` |
-| [Compare an existing lighting bake](docs/workflow.md#decide-whether-to-use-a-lighting-bake) with live lighting | `asd3d benchmark Film.asd3d --shot turn --compare-baked --threshold 0.01 --json` |
+| Scrub and inspect objects in a [shared preview](docs/DESIGNS.md#share-an-interactive-session) | `asd3d preview Film.asd3d --shot turn --interactive --frame 12 --json` |
+| Track [render progress and ETA](docs/DESIGNS.md#cli-results-and-errors) on stderr | `asd3d render Film.asd3d --shot turn --progress --json` |
+| [Compare an existing lighting bake](docs/PRODUCT.md#decide-whether-to-use-a-lighting-bake) with live lighting | `asd3d benchmark Film.asd3d --shot turn --compare-baked --threshold 0.01 --json` |
 | Export a 16-bit still | `asd3d render Film.asd3d --shot poster --depth 16` |
 | Send numbered PNGs to compositing | `asd3d render Film.asd3d --shot turn --sequence --depth 16` |
 | Export silent 8-bit H.264 with an integrity report | `asd3d render Film.asd3d --shot turn --manifest` |
@@ -223,35 +233,35 @@ In a new project created with `asd3d init Film.asd3d`, `Film.asd3d` holds the so
 
 Render a whole video in one invocation so compatible frames can reuse the scene. If interrupted, repeat the unchanged command with `--resume`. Reserve disk space for all frames. Pruning removes inactive frames, including recovery data and frames saved with `--keep-frames`.
 
-[Render and compare](docs/project.md#preview-and-delivery) · [Frame reuse](docs/project.md#animation-and-frame-reuse) · [Resume limits](docs/project.md#resuming-video) · [Cache cleanup](docs/project.md#clearing-cached-frames)
+[Render and compare](docs/DESIGNS.md#preview-and-delivery) · [Frame reuse](docs/DESIGNS.md#animation-and-frame-reuse) · [Resume limits](docs/DESIGNS.md#resuming-video) · [Cache cleanup](docs/DESIGNS.md#clearing-cached-frames)
 
 ## FAQ
 
 ### Can I render Blender scenes from TypeScript without Python?
 
-Yes. asd3d runs TypeScript with Bun and drives its own native Blender build. The Homebrew package includes both. Author scenes in a `.asd3d` project and [import assets](docs/project.md#assets-and-shared-scripts) such as GLB or OBJ. The project format does not accept a `.blend` file as a scene.
+Yes. asd3d runs TypeScript with Bun and drives its own native Blender build. The Homebrew package includes both. Author scenes in a `.asd3d` project and [import assets](docs/DESIGNS.md#assets-and-shared-scripts) such as GLB or OBJ. The project format does not accept a `.blend` file as a scene.
 
 ### Which Blender operators can I use?
 
-Run `asd3d native operators --json` to list synchronous operations in your installed engine. The runtime has no interactive viewport or tool panels. For example, you can edit mesh geometry directly, but switching to Sculpt mode fails. See [native operations](docs/project.md#native-operations) for context checks and mesh edits.
+Run `asd3d native operators --json` to list synchronous operations in your installed engine. The runtime has no interactive viewport or tool panels. For example, you can edit mesh geometry directly, but switching to Sculpt mode fails. See [native operations](docs/DESIGNS.md#native-operations) for context checks and mesh edits.
 
 ### Does asd3d require a GPU or an AI service?
 
-Lumi previews poses, silhouettes and camera moves with `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --engine lumi`. Lumi and Cycles select Metal automatically when available. Use `--device cpu` to keep the GPU free. Annabelle succeeds EEVEE and requires Metal. See [lighting and benchmarks](engine/annabelle.md). Run `asd3d doctor --json` to check your setup. With local assets and the tools installed, rendering and documentation lookup work offline. No AI account or API key is required.
+Lumi previews poses, silhouettes and camera moves with `asd3d preview Film.asd3d --shot turn --frames 1,24,48 --engine lumi`. Lumi and Cycles select Metal automatically when available. Use `--device cpu` to keep the GPU free. Annabelle succeeds EEVEE and requires Metal. See [Annabelle lighting and limits](docs/ARCHITECTURE.md#annabelle). Run `asd3d doctor --json` to check your setup. With local assets and the tools installed, rendering and documentation lookup work offline. No AI account or API key is required.
 
 ### Can I export a transparent product shot or a video for editing?
 
-Set `transparent: true` on the [world node](docs/project.md#node-reference) and render a PNG for a transparent background. Use `--sequence --depth 16` for numbered PNGs to composite in an editor. The default movie export is a silent 8-bit H.264 MP4.
+Set `transparent: true` on the [world node](docs/DESIGNS.md#node-reference) and render a PNG for a transparent background. Use `--sequence --depth 16` for numbered PNGs to composite in an editor. The default movie export is a silent 8-bit H.264 MP4.
 
 ## More techniques
 
-- [Studio](examples/Studio.asd3d) shares a product model and lighting rig across a photo shoot. [Trace the dependencies](docs/project.md#how-references-work) before editing a shared asset.
-- [Gallery](examples/Gallery.asd3d) [bakes the set lighting](docs/project.md#bake-with-cycles-shoot-with-annabelle) with Cycles and reuses it across Annabelle shots. Cycles supports CPU and Metal. Annabelle requires Metal.
-- [Fluids](examples/Fluids.asd3d) drives [Mantaflow](docs/project.md#physics-and-volumes) from TypeScript to simulate fire, smoke and water.
+- [Studio](examples/Studio.asd3d) shares a product model and lighting rig across a photo shoot. [Trace the dependencies](docs/DESIGNS.md#how-references-work) before editing a shared asset.
+- [Gallery](examples/Gallery.asd3d) [bakes the set lighting](docs/DESIGNS.md#bake-with-cycles-shoot-with-annabelle) with Cycles and reuses it across Annabelle shots. Cycles supports CPU and Metal. Annabelle requires Metal.
+- [Fluids](examples/Fluids.asd3d) drives [Mantaflow](docs/DESIGNS.md#physics-and-volumes) from TypeScript to simulate fire, smoke and water.
 
 ## Build from source
 
-On an Apple silicon Mac, install Xcode with a current macOS SDK, Bun, CMake, Ninja, Git and Git LFS. Movie export needs FFmpeg with libx264. Render tests also need ffprobe. See [engine setup](engine/README.md) for the pinned Blender build.
+On an Apple silicon Mac, install Xcode with a current macOS SDK, Bun, CMake, Ninja, Git and Git LFS. Movie export needs FFmpeg with libx264. Render tests also need ffprobe. See [engine setup](docs/ARCHITECTURE.md#build-on-apple-silicon) for the pinned Blender build.
 
 ```sh
 bun install --frozen-lockfile
@@ -261,29 +271,19 @@ bun run engine build
 ./asd3d render examples/Eclipse.asd3d --shot poster
 ```
 
-<details>
-<summary><strong>Build the CLI and run the checks</strong></summary>
+For CLI development, run `bun install --frozen-lockfile`, then `bun run check` and `bun run test`. These checks run offline after installation. The native build is optional for this work.
 
-```sh
-bun run build
-bun run compile
-bun engine/audit.ts
-export PATH="$PWD/dist:$PATH"
-asd3d doctor
-bun run check
-bun run test
-bun run test:render
-bun run test:live
-bun run test:metal
-```
+| On demand | Command |
+| --- | --- |
+| Bundle the CLI or compile a standalone executable | `bun run build` or `bun run compile` |
+| Audit the staged native build | `bun engine/audit.ts` |
+| Exercise rendering, simulation and delivery | `bun run test:render` |
+| Require Metal and include additional GPU cases | `bun run test:metal` |
+| Exercise interactive preview over localhost | `bun run test:live` |
 
-The source launcher, bundle and standalone executable share the versioned `dist/native/` directory. Keep `native/` beside the distributed CLI. Set `ASD3D_FFMPEG` to select a specific FFmpeg executable. Use `"$(brew --prefix asd3d)/bin/asd3d" doctor` to check a separate Homebrew install.
-
-The [native build audit](engine/README.md#verification) checks the compiled graph and staged runtime. See [measurements](engine/benchmarks.md) for build size, memory, render timings and image comparisons.
+Keep `dist/native/` beside the distributed CLI. Set `ASD3D_FFMPEG` to select a specific encoder. See [verification](docs/ARCHITECTURE.md#verification) and [performance comparisons](docs/ARCHITECTURE.md#performance-comparisons) for focused commands.
 
 Run `bun run finder` to register the optional macOS Finder helper. Double-click a package to reveal its manifest without running code. Choose **Show Package Contents** to edit it.
-
-</details>
 
 ## License
 

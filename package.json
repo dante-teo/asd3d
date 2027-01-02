@@ -11,14 +11,14 @@
     "asd3d": "src/cli.ts"
   },
   "scripts": {
-    "check": "bun --bun run tsc --noEmit",
-    "test": "bun test ./tests/project.test.ts ./tests/api.test.ts ./tests/modeling.test.ts ./tests/spatial.test.ts ./tests/review.test.ts",
+    "check": "bun ./node_modules/typescript/bin/tsc --noEmit",
+    "test": "bun test ./tests",
     "build": "bun build --target=bun --minify src/cli.ts --outfile dist/asd3d",
     "engine": "bun engine/native/build.ts",
     "finder": "bash platform/macos/register.sh",
-    "test:live": "ASD3D_LIVE=1 bun test ./tests/live.test.ts",
+    "test:live": "bun test ./acceptance/live.ts",
     "test:metal": "ASD3D_REQUIRE_METAL=1 bun run test:render",
-    "test:render": "ASD3D_INTEGRATION=1 bun test ./tests/render.test.ts ./tests/physics.test.ts ./tests/production.test.ts",
+    "test:render": "bun test ./acceptance/render.ts ./acceptance/physics.ts ./acceptance/production.ts",
     "compile": "bun build --compile --minify src/cli.ts --outfile dist/asd3d-standalone"
   },
   "dependencies": {

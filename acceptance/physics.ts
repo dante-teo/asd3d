@@ -3,7 +3,6 @@ import { fluidLibrary } from "../src/fluids.ts";
 import { engine } from "../src/engine.ts";
 import type { Gas, Grid } from "../runtime/asd3d.ts";
 
-const integration = test.skipIf(!process.env.ASD3D_INTEGRATION);
 function stats({ density, temperature, resolution: n, size }: Grid) {
   if (typeof n !== "number" || typeof size !== "number")
     throw Error("Expected a cubic domain");
@@ -23,7 +22,7 @@ function stats({ density, temperature, resolution: n, size }: Grid) {
   };
 }
 
-integration(
+test(
   "Mantaflow is loaded from the staged native library and has no Python runtime",
   () => {
     const { mantaflow, executable } = engine();
@@ -36,7 +35,7 @@ integration(
   },
 );
 
-integration(
+test(
   "Mantaflow raises smoke, spreads fire on the fuel bed and reproduces an earlier frame",
   () => {
     const simulate = fluidLibrary();
@@ -72,7 +71,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "native FLIP and APIC pour, splash, collide with a floor and keep a liquid surface after shutoff",
   () => {
     const simulate = fluidLibrary();
@@ -119,7 +118,7 @@ integration(
   60000,
 );
 
-integration(
+test(
   "rectangular grids use solid mesh interiors, moving obstacles and selective outflows",
   async () => {
     const { Manta } = await import("../src/manta.ts");
@@ -204,7 +203,7 @@ integration(
   },
 );
 
-integration("a closed pool retains liquid while an outflow removes it", () => {
+test("a closed pool retains liquid while an outflow removes it", () => {
   const solve = fluidLibrary();
   try {
     for (const drain of [false, true]) {

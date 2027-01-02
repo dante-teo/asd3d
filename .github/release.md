@@ -3,8 +3,8 @@ asd3d 0.5.0 introduces **Lumi**, a native preview renderer for checking geometry
 ## What changed
 
 - Preview several frames in one command to reuse scene geometry and textures. Lumi selects Metal automatically when available. Use `--device cpu` to keep the GPU free.
-- Choose studio lighting, flat colors or MatCaps. Inspect silhouettes and topology with outlines, wireframe and X-ray. Set [Lumi options](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/project.md#lumi-previews) in project defaults or per shot.
-- Smart-baked previews can reuse scenes across point-cloud motion and camera focus changes. See the [Afterglow comparison](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/afterglow.md).
+- Choose studio lighting, flat colors or MatCaps. Inspect silhouettes and topology with outlines, wireframe and X-ray. Set [Lumi options](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/DESIGNS.md#lumi-previews) in project defaults or per shot.
+- Smart-baked previews can reuse scenes across point-cloud motion and camera focus changes. See the [Afterglow comparison](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/PRODUCT.md#afterglow).
 
 ## Upgrade with Homebrew
 
@@ -35,6 +35,6 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.
 
-[Project guide](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.5.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.5.0/engine/README.md)
+[Project guide](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/DESIGNS.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.5.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/ARCHITECTURE.md)
 
 The Blender source archive contains the pinned upstream Git tree with Git LFS pointers. Use the source build instructions to fetch the pinned libraries and apply the asd3d overlay.

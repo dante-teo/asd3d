@@ -54,7 +54,7 @@ await Bun.write(
   dir + "/SOURCES.md",
   `# asd3d ${version} sources
 
-- [CLI, overlay and build instructions](https://github.com/dante-teo/asd3d/tree/v${version}/engine)
+- [CLI, overlay and build instructions](https://github.com/dante-teo/asd3d/blob/v${version}/docs/ARCHITECTURE.md#build-on-apple-silicon)
 - [Blender and Mantaflow](https://github.com/blender/blender/tree/${pin.commit})
 - [Apple silicon libraries](https://projects.blender.org/blender/lib-macos_arm64/src/commit/${lib})
 - [Bun](${bun})

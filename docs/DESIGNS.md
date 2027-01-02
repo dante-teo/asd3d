@@ -22,7 +22,7 @@ Annabelle is ASD3D’s Metal renderer built on EEVEE. In TypeScript use `ctx.eng
 asd3d render examples/Gallery.asd3d --shot close --engine annabelle --sequence --json
 ```
 
-Annabelle traces secondary rays against evaluated meshes and reconstructs indirect light at the render extent. Direct shading, camera sampling and film use the shot's sample count. Indirect light is shared across samples within a frame. Off-camera hits use approximate material values. The extra bounce is disabled with baked lighting and panoramic cameras. See [implementation and limits](../engine/annabelle.md).
+Annabelle traces secondary rays against evaluated meshes and reconstructs indirect light at the render extent. Direct shading, camera sampling and film use the shot's sample count. Indirect light is shared across samples within a frame. Off-camera hits use approximate material values. The extra bounce is disabled with baked lighting and panoramic cameras. See [implementation and limits](ARCHITECTURE.md#annabelle).
 
 For an off-camera mesh that should appear in reflections but contribute no diffuse bounce, set `visible_glossy: true` and `visible_diffuse: false` on the object in a native callback. Annabelle checks these flags independently for mesh rays, including on rough surfaces. Set both flags explicitly when animating visibility so an isolated frame produces the same result as sequence playback.
 
@@ -463,7 +463,7 @@ The [Afterglow flight shot](../examples/Afterglow.asd3d/shots/flight/animate.ts)
 - **Pollen** uses fixed point coordinates and radii. Animate the whole cloud with `at`, `rotate` and `scale`. Editing individual coordinates or radii triggers a geometry check.
 - **Camera** motion uses a coordinate target and a positive `aperture`. Omit `focus` to follow the distance to the target, or animate a numeric focus distance. Keep the same camera fields across frames. Switching depth of field on or off changes the command layout. A named target, named focus, `fit` or `landmarks` requires scene evaluation.
 
-See the [Afterglow benchmark](afterglow.md#repeat-the-full-movie-comparison) for how to check scene reuse and compilation time.
+See the [Afterglow benchmark](PRODUCT.md#repeat-the-full-movie-comparison) for how to check scene reuse and compilation time.
 
 ### Bake a texture
 

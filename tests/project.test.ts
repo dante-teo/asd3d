@@ -502,19 +502,26 @@ test("skills lists readable lessons without a project or render tools", () => {
     review: "## Shot review",
     delivery: "## Preview and delivery",
   };
-  expect(topics.map(({ id }) => id)).toEqual(Object.keys(examples));
-  for (const { id, summary } of topics) {
+  const ids = topics.map(({ id }) => id);
+  expect(ids).toEqual(Object.keys(examples));
+  const text = read(...ids);
+  const lessons = JSON.parse(read(...ids, "--json"));
+  expect(lessons).toHaveLength(ids.length);
+  for (const [i, { id, summary }] of topics.entries()) {
     expect(index).toContain("asd3d skills " + id);
-    const lesson = JSON.parse(read(id, "--json"));
+    const lesson = lessons[i];
     expect(lesson).toEqual({
       id,
       summary,
       content: expect.stringContaining("asd3d"),
     });
-    expect(read(id)).toContain(lesson.content);
+    expect(text).toContain(lesson.content);
     expect(lesson.content).toContain(examples[id]!);
   }
   expect(read("scenes")).toContain("camera:");
+  expect(JSON.parse(read("scenes", "--json"))).toEqual(
+    lessons[ids.indexOf("scenes")],
+  );
   for (const args of [["unknown"], ["start", "extra"], ["--all"]]) {
     const result = cli(...args, "--json");
     expect(result.success).toBeFalse();
@@ -541,32 +548,6 @@ test("format 2 rejects obsolete manifests, code entries and imported scripts", (
   put("unused.PYC", "");
   expect(() => loadProject(root)).toThrow("Only TypeScript code");
 });
-
-test("generated and sample projects expose the same typed API and type-check independently", async () => {
-  const api = await Bun.file("runtime/asd3d.ts").text();
-  for (const project of [
-    root,
-    "examples/Studio.asd3d",
-    "examples/Fluids.asd3d",
-    "examples/Gallery.asd3d",
-    "examples/Beacon.asd3d",
-    "examples/Afterglow.asd3d",
-  ]) {
-    expect(await Bun.file(join(project, "asd3d.ts")).text()).toBe(api);
-    expect(await Bun.file(join(project, "AGENTS.md")).text()).toBe(
-      await Bun.file("runtime/AGENTS.md").text(),
-    );
-    const p = Bun.spawnSync([
-      process.execPath,
-      "--bun",
-      "run",
-      "tsc",
-      "--project",
-      project,
-    ]);
-    if (!p.success) throw Error(p.stdout.toString() + p.stderr.toString());
-  }
-}, 30000);
 
 async function posterFrame(frame = 1) {
   const lib = loadProject(root);
