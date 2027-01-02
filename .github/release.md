@@ -1,9 +1,10 @@
-asd3d 0.4.1 is a maintenance release. Homebrew keeps the same Cycles rendering and baking path as 0.4.0. No settings or project changes are required.
+asd3d 0.5.0 introduces **Lumi**, a native preview renderer for checking geometry, poses and camera moves on Apple silicon. Existing shots keep their configured renderer. Cycles remains the default.
 
 ## What changed
 
-- Source builds now include tools to compare scene-linear pixels, animation frames, baked textures and lightmaps against the reference renderer.
-- The experimental Metal optimizations remain limited to candidate validation builds. The [M1 Max results](https://github.com/dante-teo/asd3d/blob/v0.4.1/engine/cycles-performance.md) show unresolved differences in two animation sequences and a combined lightmap.
+- Preview several frames in one command to reuse scene geometry and textures. Lumi selects Metal automatically when available. Use `--device cpu` to keep the GPU free.
+- Choose studio lighting, flat colors or MatCaps. Inspect silhouettes and topology with outlines, wireframe and X-ray. Set [Lumi options](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/project.md#lumi-previews) in project defaults or per shot.
+- Smart-baked previews can reuse scenes across point-cloud motion and camera focus changes. See the [Afterglow comparison](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/afterglow.md).
 
 ## Upgrade with Homebrew
 
@@ -19,6 +20,7 @@ asd3d doctor
 brew install dante-teo/tap/asd3d
 asd3d doctor
 asd3d init Film.asd3d
+asd3d preview Film.asd3d --shot turn --frames 1,24,48 --engine lumi
 asd3d render Film.asd3d --shot poster --scale 25 --samples 2
 ```
 
@@ -28,11 +30,11 @@ Open `Film.renders/poster.png` to see your first render. Only render projects yo
 
 - Build reusable assets, scenes and shots in one portable `.asd3d` package.
 - Check framing, visibility and motion, then preview multiple cameras and frame sizes.
-- Render with Cycles on CPU or Metal, or Annabelle on Metal. Use native Mantaflow for simulations.
+- Preview with Lumi and render with Cycles on CPU or Metal, or Annabelle on Metal. Use native Mantaflow for simulations.
 - Export stills, silent MP4s or numbered PNGs with verifiable manifests.
 
 The Apple silicon package bundles Bun and the native renderer. Homebrew supplies FFmpeg. The binaries target macOS 13 or later.
 
-[Project guide](https://github.com/dante-teo/asd3d/blob/v0.4.1/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.4.1/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.4.1/engine/README.md)
+[Project guide](https://github.com/dante-teo/asd3d/blob/v0.5.0/docs/project.md) · [Beacon example](https://github.com/dante-teo/asd3d/tree/v0.5.0/examples/Beacon.asd3d) · [Source build](https://github.com/dante-teo/asd3d/blob/v0.5.0/engine/README.md)
 
 The Blender source archive contains the pinned upstream Git tree with Git LFS pointers. Use the source build instructions to fetch the pinned libraries and apply the asd3d overlay.
