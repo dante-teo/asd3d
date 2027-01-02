@@ -54,6 +54,7 @@ export function materialLibrary(
   folder: string,
   ctx: Frame,
   session?: { owner: () => string; textures: WeakMap<object, string> },
+  plainPreview = false,
 ) {
   const materials = new Map<string, string>();
   const images = new Map<string, string>();
@@ -177,35 +178,48 @@ export function materialLibrary(
         as: id,
       });
       materials.set(key, id);
-      const tree = id + ".node_tree";
-      const spec = surfaceNodes(m, image);
-      if (m.displacement)
+      if (ctx.engine === "lumi")
         commands.push({
           set: id,
           args: {
-            displacement_method: (
-              m.displacement.method ?? "bump"
-            ).toUpperCase(),
+            diffuse_color: [...m.color, m.alpha],
+            metallic: m.metal,
+            roughness: m.rough,
+            use_backface_culling: !!m.nodes?.["Ink faces"],
           },
         });
-      const surface = spec["Material Output"]?.inputs?.Surface;
-      for (const [name, edit] of Object.entries(m.nodes ?? {})) {
-        const original = spec[name];
-        const inputs = { ...original?.inputs, ...edit.inputs };
-        if (
-          name === "Lit surface" &&
-          surface &&
-          (inputs[0] as Output)?.from === "Principled BSDF"
-        )
-          inputs[0] = surface;
-        spec[name] = { ...original, ...edit, inputs };
-      }
-      wire(commands, tree, spec, alias);
+      // Lumi already has the viewport surface. Avoid constructing unused
+      // shader graphs on untextured materials in pure preview scenes.
+      if (!plainPreview || m.nodes || m.texture || m.maps?.alpha) graph(id, m);
     }
     commands.push({
       call: ob + ".data.materials.append",
       args: { material: ref(id) },
     });
+  }
+  function graph(id: string, m: Surface) {
+    const tree = id + ".node_tree";
+    const spec = surfaceNodes(m, image);
+    if (m.displacement)
+      commands.push({
+        set: id,
+        args: {
+          displacement_method: (m.displacement.method ?? "bump").toUpperCase(),
+        },
+      });
+    const surface = spec["Material Output"]?.inputs?.Surface;
+    for (const [name, edit] of Object.entries(m.nodes ?? {})) {
+      const original = spec[name];
+      const inputs = { ...original?.inputs, ...edit.inputs };
+      if (
+        name === "Lit surface" &&
+        surface &&
+        (inputs[0] as Output)?.from === "Principled BSDF"
+      )
+        inputs[0] = surface;
+      spec[name] = { ...original, ...edit, inputs };
+    }
+    wire(commands, tree, spec, alias);
   }
   return { image, material, attach };
 }

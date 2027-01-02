@@ -31,13 +31,54 @@ const common = {
     .array(z.string().regex(new RegExp(`^(?:asset|script):${idPattern}$`)))
     .optional(),
 };
-export const renderEngine = z.enum(["cycles", "annabelle"]);
+export const renderEngine = z.enum(["cycles", "annabelle", "lumi"]);
+const unit = z.number().min(0).max(1);
+const color = z.union([
+  z.templateLiteral([
+    "#",
+    z.string().regex(/^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/),
+  ]),
+  z.tuple([unit, unit, unit]),
+]);
+const contrast = z.number().min(0).max(2);
+const lumi = z.strictObject({
+  lighting: z.enum(["studio", "flat", "matcap"]).optional(),
+  color: z
+    .enum(["material", "texture", "object", "random", "single", "attribute"])
+    .optional(),
+  singleColor: color.optional(),
+  background: color.optional(),
+  matcap: z
+    .union([z.enum(["clay", "chrome"]), z.templateLiteral(["asset:", id])])
+    .optional(),
+  flipMatcap: z.boolean().optional(),
+  worldSpace: z.boolean().optional(),
+  rotation: z.number().optional(),
+  specular: z.boolean().optional(),
+  backfaceCulling: z.boolean().optional(),
+  outline: z.union([z.boolean(), color]).optional(),
+  wireframe: z.boolean().optional(),
+  xray: unit.optional(),
+  cavity: contrast.optional(),
+  cavityDistance: z.number().positive().optional(),
+  curvature: contrast.optional(),
+  shadows: unit.optional(),
+  shadowDirection: z
+    .tuple([z.number(), z.number(), z.number()])
+    .refine((v) => Math.hypot(...v) > 0, "Expected a nonzero direction")
+    .optional(),
+  shadowShift: unit.optional(),
+  shadowFocus: unit.optional(),
+  depthOfField: z.boolean().optional(),
+  antiAliasing: z.enum(["none", "fast", "4x"]).optional(),
+});
 const settings = {
   width: z.int().min(4).max(65536).optional(),
   height: z.int().min(4).max(65536).optional(),
   fps: z.int().min(1).max(32767).optional(),
   samples: z.int().min(1).max(maxSamples).optional(),
   engine: renderEngine.optional(),
+  lumi: lumi.optional(),
   device: z.enum(["auto", "cpu", "metal"]).optional(),
 };
 const capture = {
@@ -117,5 +158,15 @@ export function settingsFor(project: Project, shot: Shot) {
     engine = "cycles",
     device = "auto",
   } = { ...project.defaults, ...shot };
-  return { width, height, fps, samples, engine, device };
+  return {
+    width,
+    height,
+    fps,
+    samples,
+    engine,
+    device,
+    ...(project.defaults?.lumi || shot.lumi
+      ? { lumi: { ...project.defaults?.lumi, ...shot.lumi } }
+      : {}),
+  };
 }

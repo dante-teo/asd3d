@@ -69,6 +69,7 @@ export function stage() {
         path.endsWith(".dylib") ? required.has(path) : include(path),
     });
     const flow = join(temp, "Resources/lib/libasd_manta.dylib");
+    cpSync(join(import.meta.dir, "lumi/NOTICES"), join(temp, "LUMI-NOTICES"));
     cpSync(join(mantaDir, "libasd_manta.dylib"), flow);
     cpSync(
       join(mantaDir, "MANTAFLOW-LICENSE"),

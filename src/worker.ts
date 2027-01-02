@@ -1,4 +1,4 @@
-import { smartSequence, motionLayout } from "./smartMotion.ts";
+import { smartSequence, motionLayout, motionCompiler } from "./smartMotion.ts";
 import {
   observations,
   measure,
@@ -446,7 +446,11 @@ async function renderFrames(
           tile.density === undefined,
       ));
   const allowMotion =
-    smart && count > 1 && fixedView && !job.simulation && !job.interactive;
+    count > 1 && fixedView && !job.simulation && !job.interactive;
+  const lumi =
+    engine === "lumi" && persistent && allowMotion && !lighting
+      ? motionCompiler()
+      : undefined;
   let bakedObjects: Atlas["objects"] | undefined;
 
   for (const index of frameIndices(count, timings, complete)) {
@@ -463,18 +467,27 @@ async function renderFrames(
       samples: requested,
     });
     const evaluated = performance.now();
-    const layout = allowMotion ? motionLayout(nodes, requested) : undefined;
+    const layout =
+      allowMotion && (smart || lumi)
+        ? motionLayout(
+            nodes,
+            requested,
+            lumi ? { inputs: log ? job.inputs : undefined } : undefined,
+          )
+        : undefined;
     // Native receipts already depend on the full source/asset closure.
     // Reuse the structural digest instead of walking every vertex again.
     const key =
       log &&
-      (layout?.programs.length && job.inputs
-        ? inputKey(
-            [layout.key, [...layout.poses], job.inputs.code],
-            job.inputs,
-            [...reads],
-          )
-        : inputKey([nodes, requested], job.inputs, [...reads]));
+      (lumi && layout
+        ? inputKey([layout.key, [...layout.poses]], job.inputs, [...reads])
+        : layout?.programs.length && job.inputs
+          ? inputKey(
+              [layout.key, [...layout.poses], job.inputs.code],
+              job.inputs,
+              [...reads],
+            )
+          : inputKey([nodes, requested], job.inputs, [...reads]));
     const reused = log?.reuse(frame, path, key);
     if (reused) {
       timings.push({
@@ -530,7 +543,10 @@ async function renderFrames(
     const { commands, programs, bytes, parts, strands, sequence, motion } =
       smart
         ? await smart(layout, nodes, frame, excludedNative, build)
-        : { ...(await build()), motion: undefined };
+        : {
+            ...(lumi ? (await lumi(layout, frame, build)).compiled : await build()),
+            motion: undefined,
+          };
     if (tile?.density === 1 && !strands)
       throw Error("Hair comparison needs a non-empty strands node");
     const binary = { file, bytes };
@@ -732,7 +748,7 @@ async function renderFrames(
             },
           ]
         : [],
-    engine: engine === "cycles" ? "Cycles" : "Annabelle",
+    engine: { cycles: "Cycles", annabelle: "Annabelle", lumi: "Lumi" }[engine],
     version: renderer.version,
   };
 }

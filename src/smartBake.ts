@@ -136,7 +136,7 @@ export async function smartBake(
         renderer.digest,
         size,
         samples,
-        selectDevice(job, renderer.device),
+        selectDevice(job, renderer),
         targets,
         inputs,
       ]);

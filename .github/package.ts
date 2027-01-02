@@ -59,7 +59,7 @@ await Bun.write(
 - [Apple silicon libraries](https://projects.blender.org/blender/lib-macos_arm64/src/commit/${lib})
 - [Bun](${bun})
 
-See licenses/BUN-LICENSE.md for runtime build and relinking instructions. Native notices are in native/${pin.tag}/Resources/text and native/${pin.tag}/MANTAFLOW-LICENSE.
+See licenses/BUN-LICENSE.md for runtime build and relinking instructions. Native notices are in native/${pin.tag}/Resources/text, native/${pin.tag}/MANTAFLOW-LICENSE and native/${pin.tag}/LUMI-NOTICES.
 `,
 );
 await $`COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel -czf ${root}/${archive} -C ${work} ${name}`;

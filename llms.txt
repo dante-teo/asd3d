@@ -1,8 +1,8 @@
 # asd3d
 
-> Open-source TypeScript CLI for 3D product photography, animation and automated shot review on Apple silicon Macs. A portable .asd3d directory combines JSON manifests, local assets and typed scenes. A native Blender build renders with Cycles or Annabelle without a Python runtime.
+> Open-source TypeScript CLI for 3D product photography, animation and automated shot review on Apple silicon Macs. A portable .asd3d directory combines JSON manifests, local assets and typed scenes. A native Blender build renders with Lumi, Cycles or Annabelle without a Python runtime.
 
-Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d doctor --json`. Cycles runs on CPU or Metal. Annabelle needs Metal. Outputs include stills, numbered PNG frames and silent H.264 MP4 video.
+Install with `brew install dante-teo/tap/asd3d`. Check the renderer with `asd3d doctor --json`. Use `--engine lumi` for fast previews. Lumi and Cycles run on CPU or Metal. Annabelle needs Metal. Outputs include stills, numbered PNG frames and silent H.264 MP4 video.
 
 Use `asd3d inspect PROJECT.asd3d --json` and `asd3d validate PROJECT.asd3d --json` before editing. Only preview, review, profile, benchmark, bake or render trusted projects. These commands execute TypeScript with the user's permissions.
 
@@ -19,6 +19,7 @@ Use `asd3d skills render delivery` for performance reports, progress events and 
 
 ## Examples
 
+- [Lumi previews](https://github.com/dante-teo/asd3d/blob/main/docs/project.md#lumi-previews) covers studio, flat and MatCap lighting, wireframe, X-ray and scene reuse.
 - [Afterglow](https://github.com/dante-teo/asd3d/blob/main/docs/afterglow.md) compares full movie exports with live and smart-baked lighting in Annabelle and Cycles.
 - [Eclipse](https://github.com/dante-teo/asd3d/tree/main/examples/Eclipse.asd3d): Two scenes and six shots share a procedural sculpture.
 - [Camera animation](https://raw.githubusercontent.com/dante-teo/asd3d/main/examples/Eclipse.asd3d/shots/orbit/move.ts): One camera patch for a two-second orbit.
@@ -28,6 +29,8 @@ Use `asd3d skills render delivery` for performance reports, progress events and 
 
 ## Optional
 
+- [Lumi diagnostics](https://github.com/dante-teo/asd3d/blob/main/engine/lumi.md#diagnosing-reuse) explains frame traces, CPU projection reuse, Metal uploads and sparse volume limits.
+- [Lumi measurements](https://github.com/dante-teo/asd3d/blob/main/engine/benchmarks.md#lumi-preview-measurements) compares first-frame and warm preview costs on the M1 Max.
 - [English](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.md): Installation, production workflow and delivery.
 - [简体中文](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.zh-CN.md): 安装、镜头制作与交付。
 - [日本語](https://raw.githubusercontent.com/dante-teo/asd3d/main/README.ja.md): インストール、ショット制作、納品。

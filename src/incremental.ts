@@ -30,8 +30,10 @@ export function recordable(c: Command) {
 export type SequenceFrame = {
   rig?: Program;
   direction?: Program;
-  owners: Map<Command, string>;
-  directedFields: Set<Command>;
+  // Compiler commands form a stable prefix. Rebinding a pose replaces
+  // the command at its index, and callbacks and finish writes only append.
+  owners: readonly (string | undefined)[];
+  directedFields: ReadonlySet<number>;
   file: string;
   bytes: Blob;
 };
@@ -52,31 +54,49 @@ function digest(bytes: Uint8Array) {
   return Bun.SHA256.hash(bytes, "hex");
 }
 
+// A retained compiler template reuses an immutable Blob. Never copy or hash
+// its vertex and topology payloads twice. A newly packed frame has a new Blob.
+type PayloadDigests = Map<string, Pick<State, "data" | "tail">>;
+const binaryDigests = new WeakMap<Blob, PayloadDigests>();
+
 export async function snapshot(
   commands: Command[],
   frame?: SequenceFrame,
 ): Promise<Snapshot> {
   const binary = frame?.bytes;
-  const bytes = binary?.size
-    ? new Uint8Array(await binary.arrayBuffer())
-    : undefined;
-  let end = bytes?.length ?? 0;
+  let hashes = binary && binaryDigests.get(binary);
+  let bytes: Uint8Array | undefined;
+  let end = binary?.size ?? 0;
   const states = new Array<State>(commands.length);
   for (let i = commands.length - 1; i >= 0; i--) {
     const command = commands[i]!;
     const { file, offset, ...rest } = command;
-    if (bytes && file === frame?.file && typeof offset === "number") {
-      const slice = bytes.subarray(offset, end);
+    if (binary?.size && file === frame?.file && typeof offset === "number") {
+      if (!hashes) {
+        hashes = new Map();
+        binaryDigests.set(binary, hashes);
+      }
+      const positions =
+        command.mesh && command.faces !== undefined
+          ? Number(command.vertices) * 12
+          : 0;
+      const key = offset + ":" + end + ":" + positions;
+      let entry = hashes.get(key);
+      if (!entry) {
+        bytes ??= new Uint8Array(await binary.arrayBuffer());
+        const slice = bytes.subarray(offset, end);
+        entry = {
+          data: digest(slice),
+          tail: positions ? digest(slice.subarray(positions)) : undefined,
+        };
+        hashes.set(key, entry);
+      }
       end = offset;
       states[i] = {
         index: i,
         command,
         signature: JSON.stringify(rest),
-        data: digest(slice),
-        tail:
-          command.mesh && command.faces !== undefined
-            ? digest(slice.subarray(Number(command.vertices) * 12))
-            : undefined,
+        ...entry,
       };
     } else {
       const signature = JSON.stringify(command);
@@ -84,7 +104,7 @@ export async function snapshot(
         index: i,
         command,
         signature,
-        directed: frame?.directedFields.has(command),
+        directed: frame?.directedFields.has(i),
       };
     }
   }
@@ -101,7 +121,7 @@ export async function snapshot(
       commands[i + 1]?.set === c.as;
     const key = modifier
       ? cachePrefix + c.call + ":" + c.as
-      : (frame?.owners.get(c) ?? "");
+      : (frame?.owners[i] ?? "");
     const group = result.get(key) ?? [];
     group.push(states[i]!);
     if (modifier) group.push(states[++i]!);

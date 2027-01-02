@@ -64,6 +64,34 @@ export interface Spatial {
   };
 }
 export type Color = `#${string}` | Vec;
+/** Settings in project defaults or shot.json. Numbers in colors are linear RGB. */
+export type LumiSettings = {
+  lighting?: "studio" | "flat" | "matcap";
+  color?: "material" | "texture" | "object" | "random" | "single" | "attribute";
+  singleColor?: Color;
+  background?: Color;
+  matcap?: "clay" | "chrome" | `asset:${string}`;
+  flipMatcap?: boolean;
+  worldSpace?: boolean;
+  rotation?: number;
+  specular?: boolean;
+  backfaceCulling?: boolean;
+  outline?: boolean | Color;
+  wireframe?: boolean;
+  /** Transparency from 0 (solid) to 1. */
+  xray?: number;
+  /** Contact and curvature contrast from 0 to 2. */
+  cavity?: number;
+  cavityDistance?: number;
+  curvature?: number;
+  /** Shadow strength from 0 to 1. Direction points toward the light. */
+  shadows?: number;
+  shadowDirection?: Vec;
+  shadowShift?: number;
+  shadowFocus?: number;
+  depthOfField?: boolean;
+  antiAliasing?: "none" | "fast" | "4x";
+};
 export type Maps = Partial<
   Record<
     | "normal"
@@ -465,7 +493,8 @@ export type Frame = {
   width: number;
   height: number;
   samples: number;
-  engine: "cycles" | "annabelle";
+  engine: "cycles" | "annabelle" | "lumi";
+  lumi?: Readonly<LumiSettings>;
   device: "auto" | "metal" | "cpu";
   id: string;
   params: Record<string, unknown>;

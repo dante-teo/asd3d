@@ -513,11 +513,16 @@ integration(
   120000,
 );
 
-integration(
-  "persistent renders match isolated frames after rig, morph, material and mesh edits",
-  () => {
-    fixture(
-      `
+for (const [engine, device] of [
+  ["cycles", "cpu"],
+  ["lumi", "cpu"],
+  ...(process.env.ASD3D_REQUIRE_METAL ? [["lumi", "metal"]] : []),
+] as const)
+  integration(
+    `${engine} ${device} persistent renders match isolated frames after rig, morph, material and mesh edits`,
+    () => {
+      fixture(
+        `
     import {scene,grid} from "../../asd3d.ts"
     const patch=grid((u,v)=>[u-.5,0,v],1,1)
     export default scene(({frame:f})=>({
@@ -531,38 +536,47 @@ integration(
       ...(f===4?{extra:{sphere:.2,at:[0,0,2]}}:{})
     }))
   `,
-      (root) => {
-        const args = ["render", root, "--shot", "turn", "--device", "cpu"];
-        const result = Bun.spawnSync(
-          [
-            process.execPath,
-            "src/cli.ts",
-            ...args,
-            "--sequence",
-            "--verbose",
-            "--json",
-          ],
-          { env: { ...process.env, ASD3D_TRACE: "1" } },
-        );
-        const trace = result.stderr.toString();
-        if (!result.success) throw Error(trace);
-        expect(trace).not.toContain("ASD3D fallback");
-        expect(trace.match(/ASD3D_ENGINE 1 /g)).toHaveLength(2);
-        const [{ path }] = JSON.parse(result.stdout.toString());
-        for (const f of [5, 4]) {
-          const [still] = cli(...args, "--frame", String(f));
-          const pixels = (p: string) => PNG.sync.read(readFileSync(p)).data;
-          expect(
-            pixels(join(path, "000000" + f + ".png")).equals(
-              pixels(still.path),
-            ),
-          ).toBeTrue();
-        }
-      },
-    );
-  },
-  60000,
-);
+        (root) => {
+          const args = [
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--engine",
+            engine!,
+            "--device",
+            device!,
+          ];
+          const result = Bun.spawnSync(
+            [
+              process.execPath,
+              "src/cli.ts",
+              ...args,
+              "--sequence",
+              "--verbose",
+              "--json",
+            ],
+            { env: { ...process.env, ASD3D_TRACE: "1" } },
+          );
+          const trace = result.stderr.toString();
+          if (!result.success) throw Error(trace);
+          expect(trace).not.toContain("ASD3D fallback");
+          expect(trace.match(/ASD3D_ENGINE 1 /g)).toHaveLength(2);
+          const [{ path }] = JSON.parse(result.stdout.toString());
+          for (const f of [5, 4]) {
+            const [still] = cli(...args, "--frame", String(f));
+            const pixels = (p: string) => PNG.sync.read(readFileSync(p)).data;
+            expect(
+              pixels(join(path, "000000" + f + ".png")).equals(
+                pixels(still.path),
+              ),
+            ).toBeTrue();
+          }
+        },
+      );
+    },
+    60000,
+  );
 
 integration(
   "smart lighting scans every shot, traces native meshes and constraints and only rebakes affected regions",
@@ -1159,6 +1173,317 @@ integration(
         expect(last[center]).toBeLessThan(10);
         expect(log).toContain("ASD_TEXTURE hit");
         expect(log).toMatch(/ASD_BLAS 1 \d+ 1/);
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "Lumi retains geometry, rebinds camera motion and refreshes in-place edits",
+  () => {
+    fixture(
+      `
+      import {scene} from "../../asd3d.ts"
+      const verts=[[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]]
+      export default scene(({frame}) => {
+        verts[2][0] = frame === 5 ? 0 : 1
+        return {
+          eye:{camera:[0,-4,0], ortho:frame===3 ? 4 : 5},
+          paper:{mesh:verts, faces:[[0,1,2,3]],material:"#d54024"},
+          back:{world:"#203245"}
+        }
+      })
+    `,
+      (root, dir) => {
+        writeFileSync(
+          join(root, "project.json"),
+          JSON.stringify({
+            version: 2,
+            name: "Paper",
+            defaults: {
+              engine: "lumi",
+              lumi: {
+                lighting: "flat",
+                wireframe: true,
+                outline: "#000000",
+                antiAliasing: "none",
+              },
+            },
+          }),
+        );
+        const args = [
+          "render",
+          root,
+          "--shot",
+          "turn",
+          "--out",
+          dir,
+          "--device",
+          "cpu",
+        ];
+        const [{ path, timings }] = cli(...args, "--sequence");
+        expect(timings.slice(1).map((t: any) => t.incremental.mode)).toEqual([
+          "incremental",
+          "incremental",
+        ]);
+        const pixels = (file: string) => PNG.sync.read(readFileSync(file)).data;
+        const frame = (n: number) => pixels(join(path, "000000" + n + ".png"));
+        // No artificial wire along the tessellation diagonal.
+        expect([...frame(3).subarray(0, 4)]).toEqual([32, 50, 69, 255]);
+        const center = (32 * 96 + 48) * 4;
+        expect([...frame(3).subarray(center, center + 4)]).toEqual([
+          213, 64, 36, 255,
+        ]);
+        expect(frame(4).equals(frame(3))).toBeFalse();
+        expect(frame(5).equals(frame(4))).toBeFalse();
+        for (const n of [4, 5]) {
+          const [still] = cli(...args, "--frame", String(n));
+          expect(frame(n).equals(pixels(still.path))).toBeTrue();
+        }
+        if (process.env.ASD3D_REQUIRE_METAL) {
+          const [gpu] = cli(...args.slice(0, -1), "metal", "--sequence");
+          for (const n of [3, 4, 5]) {
+            const a = frame(n),
+              b = pixels(join(gpu.path, "000000" + n + ".png"));
+            let errors = 0;
+            for (let i = 0; i < a.length; i++)
+              if (Math.abs(a[i]! - b[i]!) > 2) errors++;
+            expect(errors).toBeLessThan(a.length * 0.025);
+          }
+        }
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "Lumi reads texture assets, honors per-shot shading and supports a custom MatCap",
+  () => {
+    fixture(
+      `
+      import {scene} from "../../asd3d.ts"
+      export default scene(({lumi})=>({
+        main:{camera:[0,-4,0],ortho:3},
+        back:{world:"#222222",transparent:true},
+        card:{mesh:[[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]],
+              faces:[[0,1,2,3]],uv:[[0,0],[1,0],[1,1],[0,1]],
+              material:{texture:"swatch"}}
+      }))
+    `,
+      (root, dir) => {
+        mkdirSync(join(root, "assets/swatch"), { recursive: true });
+        const swatch = new PNG({ width: 2, height: 2 });
+        swatch.data.set([
+          201, 45, 34, 255, 201, 45, 34, 255, 201, 45, 34, 255, 201, 45, 34,
+          255,
+        ]);
+        writeFileSync(
+          join(root, "assets/swatch/map.png"),
+          PNG.sync.write(swatch),
+        );
+        writeFileSync(
+          join(root, "assets/swatch/asset.json"),
+          JSON.stringify({ id: "swatch", source: "map.png" }),
+        );
+        const render = (lumi: object) => {
+          writeFileSync(
+            join(root, "shots/turn/shot.json"),
+            JSON.stringify({
+              id: "turn",
+              type: "image",
+              scene: "scene:studio",
+              engine: "lumi",
+              device: "cpu",
+              width: 64,
+              height: 64,
+              uses: ["asset:swatch"],
+              lumi,
+            }),
+          );
+          const [result] = cli("render", root, "--shot", "turn", "--out", dir);
+          const data = PNG.sync.read(readFileSync(result.path)).data;
+          const k = (32 * 64 + 32) * 4;
+          expect(data[3]).toBe(0);
+          return [...data.subarray(k, k + 4)];
+        };
+        expect(render({ lighting: "flat", color: "texture" })).toEqual([
+          201, 45, 34, 255,
+        ]);
+        expect(
+          render({ lighting: "flat", color: "single", singleColor: "#3264c8" }),
+        ).toEqual([50, 100, 200, 255]);
+        expect(
+          render({
+            lighting: "matcap",
+            matcap: "asset:swatch",
+            color: "single",
+            singleColor: "#ffffff",
+            antiAliasing: "4x",
+          }),
+        ).toEqual([201, 45, 34, 255]);
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "Lumi applies X-ray after the glTF material mask",
+  () => {
+    fixture(
+      `export default {
+        main:{camera:[0,-4,0],ortho:3},
+        sky:{world:"#000",transparent:true},
+        card:{model:"card"}
+      }`,
+      (root, dir) => {
+        const folder = join(root, "assets/card");
+        mkdirSync(folder, { recursive: true });
+        const image = new PNG({ width: 2, height: 1 });
+        image.data.set([255, 0, 0, 64, 255, 0, 0, 192]);
+        writeFileSync(join(folder, "mask.png"), PNG.sync.write(image));
+        const vertices = new Float32Array([
+          -1, -1, 0, 1, -1, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 1,
+        ]);
+        writeFileSync(
+          join(folder, "mesh.bin"),
+          new Uint8Array(vertices.buffer),
+        );
+        writeFileSync(
+          join(folder, "asset.json"),
+          JSON.stringify({
+            id: "card",
+            source: "card.gltf",
+          }),
+        );
+        writeFileSync(
+          join(folder, "card.gltf"),
+          JSON.stringify({
+            asset: { version: "2.0" },
+            scene: 0,
+            scenes: [{ nodes: [0] }],
+            nodes: [{ mesh: 0 }],
+            meshes: [
+              {
+                primitives: [
+                  { attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 },
+                ],
+              },
+            ],
+            materials: [
+              {
+                alphaMode: "MASK",
+                alphaCutoff: 0.5,
+                pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+              },
+            ],
+            textures: [{ source: 0 }],
+            images: [{ uri: "mask.png" }],
+            buffers: [{ uri: "mesh.bin", byteLength: vertices.byteLength }],
+            bufferViews: [
+              { buffer: 0, byteLength: 36 },
+              { buffer: 0, byteOffset: 36, byteLength: 24 },
+            ],
+            accessors: [
+              {
+                bufferView: 0,
+                componentType: 5126,
+                count: 3,
+                type: "VEC3",
+                min: [-1, -1, 0],
+                max: [1, 1, 0],
+              },
+              { bufferView: 1, componentType: 5126, count: 3, type: "VEC2" },
+            ],
+          }),
+        );
+        writeFileSync(
+          join(root, "shots/turn/shot.json"),
+          JSON.stringify({
+            id: "turn",
+            scene: "scene:studio",
+            type: "image",
+            uses: ["asset:card"],
+            engine: "lumi",
+            width: 96,
+            height: 96,
+            lumi: { lighting: "flat", xray: 0.5, antiAliasing: "none" },
+          }),
+        );
+        for (const device of process.env.ASD3D_REQUIRE_METAL
+          ? ["cpu", "metal"]
+          : ["cpu"]) {
+          const [result] = cli(
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--out",
+            dir,
+            "--device",
+            device,
+          );
+          const { data } = PNG.sync.read(readFileSync(result.path));
+          const alpha = (x: number) => data[4 * (64 * 96 + x) + 3]!;
+          expect(alpha(32)).toBe(0);
+          expect(Math.abs(alpha(64) - 128)).toBeLessThanOrEqual(1);
+        }
+      },
+    );
+  },
+  60000,
+);
+
+integration(
+  "Lumi CPU projects a mesh once across opaque and transparent groups",
+  () => {
+    fixture(
+      `import {ref} from "../../asd3d.ts"
+      export default {
+        main:{camera:[0,-4,0],ortho:3},
+        panel:{mesh:[[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]],
+          faces:[[0,1,2],[0,2,3]],material:"#f00"},
+        split:{native(b){
+          const mesh='data.objects["panel"].data'
+          b.call("data.materials.new",{name:"Blue"},"blue")
+          b.set("blue",{diffuse_color:[0,0,1,0.5]})
+          b.call(mesh+".materials.append",{material:ref("blue")})
+          b.set(mesh+".polygons[1]",{material_index:1})
+        }}
+      }`,
+      (root, dir) => {
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "src/cli.ts",
+            "render",
+            root,
+            "--shot",
+            "turn",
+            "--frame",
+            "3",
+            "--engine",
+            "lumi",
+            "--device",
+            "cpu",
+            "--out",
+            dir,
+            "--verbose",
+            "--json",
+          ],
+          { env: { ...process.env, ASD3D_TRACE: "1" } },
+        );
+        const trace = result.stderr.toString();
+        if (!result.success) throw Error(trace);
+        const fields = /ASD3D_LUMI (.+)/
+          .exec(trace)![1]!
+          .split(" ")
+          .map(Number);
+        expect(fields[4]).toBe(2);
+        // Blender can expose one vertex per point or per corner.
+        expect([4, 6]).toContain(fields[11]!);
       },
     );
   },

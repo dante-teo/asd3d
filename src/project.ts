@@ -160,6 +160,22 @@ export function loadProject(
     done.add(ref);
   }
   for (const ref of resources.keys()) validate(ref);
+  if (!options.allowMissingRefs) {
+    for (const resource of resources.values()) {
+      if (resource.kind !== "shot") continue;
+      const cap = settingsFor(project, resource.data).lumi?.matcap;
+      if (!cap?.startsWith("asset:")) continue;
+      if (!closure(resource.ref).includes(cap))
+        throw new Error(
+          `${resource.file}: declare ${cap} in uses for the Lumi MatCap`,
+        );
+      const path = source(get(cap));
+      if (!path || !/\.(png|jpe?g|exr|hdr|tiff?|bmp|webp|tga)$/i.test(path))
+        throw new Error(
+          `${resource.file}: ${cap} must be an image for the Lumi MatCap`,
+        );
+    }
+  }
   return {
     root,
     project,

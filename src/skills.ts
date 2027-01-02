@@ -6,7 +6,7 @@ import animate from "../runtime/animate.txt" with { type: "text" };
 
 const overview = `New project       asd3d init Film.asd3d
 Existing project  asd3d inspect Film.asd3d --json → edit the scene or shot → asd3d validate Film.asd3d
-Preview           asd3d preview Film.asd3d --shot turn --frames 1,24,48
+Preview           asd3d preview Film.asd3d --shot turn --frames 1,24,48 --engine lumi
 
 Use the project's actual IDs and frame range. Inspect and validate are safe for
 untrusted projects. Preview, review, profile, benchmark, bake and render run TypeScript.`;
@@ -43,7 +43,7 @@ produces drafts/turn.0000012.png. Use "asd3d skills scenes" to study the setup.`
 Use the IDs returned by inspect. Examples below use a custom room scene.
 Run asd3d schema shot for exact fields (also project, scene, asset, script).
 Run asd3d validate Film.asd3d after changes. Neither command executes project code.`,
-    sections: ["# Project format 2", "## Project", "## How references work"],
+    sections: ["# Project format 2", "## Project", "## Lumi previews", "## How references work"],
   },
   {
     id: "assets",
@@ -118,7 +118,7 @@ shot instead targets the ring created by the studio scene:`,
     id: "render",
     summary: "Preview, export and check results",
     intro: `Rendering executes project TypeScript with your permissions. Only render
-trusted projects. Use --engine cycles for CPU or Metal and --engine annabelle for Metal graphics. Check the renderer and FFmpeg with asd3d doctor. Validate
+trusted projects. Use --engine lumi for modeling and motion previews on CPU or Metal, --engine cycles for path tracing or --engine annabelle for Metal graphics. Check the renderer and FFmpeg with asd3d doctor. Validate
 manifests first, then preview a representative frame in a separate folder.
 
     asd3d validate Film.asd3d
@@ -130,7 +130,7 @@ to render every shot. Matching files in Film.renders are replaced on success.
 
     asd3d render Film.asd3d --shot poster --json
     asd3d render Film.asd3d --shot turn --json`,
-    sections: ["## CLI results and errors"],
+    sections: ["## Lumi previews", "## CLI results and errors"],
   },
   {
     id: "resume",

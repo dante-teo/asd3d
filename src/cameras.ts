@@ -5,10 +5,10 @@ import type { SceneSnapshot } from "./spatial.ts";
 import { objectPath } from "./rna.ts";
 
 // These settings require a second pass over the evaluated scene.
-export function needsCameraDirection(camera: Camera) {
+export function needsCameraDirection(camera: Camera, focus = true) {
   return (
     typeof camera.target === "string" ||
-    typeof camera.focus === "string" ||
+    (focus && typeof camera.focus === "string") ||
     !!camera.fit ||
     !!camera.landmarks
   );
@@ -86,7 +86,7 @@ function composition(s: SceneSnapshot, name: string, n: Camera) {
   };
 }
 
-export function directCameras(cameras: Map<string, Camera>): Program {
+export function directCameras(cameras: Map<string, Camera>, focus = true): Program {
   return async (b) => {
     let s = await b.spatial();
     let aimed = false;
@@ -96,17 +96,22 @@ export function directCameras(cameras: Map<string, Camera>): Program {
       b.set(objectPath(name), { rotation_euler: aim(n.camera, target) });
       aimed = true;
     }
-    if (aimed) s = await b.spatial();
     for (const [name, n] of cameras) {
+      if (!focus && !n.fit && !n.landmarks) continue;
+      // Aiming alone only needs the first snapshot. Re-project once when
+      // focus or composition depends on the updated camera orientation.
+      if (aimed) {
+        s = await b.spatial();
+        aimed = false;
+      }
       const data = objectPath(name) + ".data";
-      const view = s.view(name);
       const subject =
         typeof n.focus === "string"
           ? n.focus
           : n.focus === undefined && typeof n.target === "string"
             ? n.target
             : undefined;
-      if (subject) {
+      if (focus && subject) {
         const depth = s.project(s.center(subject), name).depth;
         if (!(depth > 0)) throw Error(name + ": focus subject behind camera");
         b.set(data + ".dof", { focus_distance: depth });
@@ -115,7 +120,7 @@ export function directCameras(cameras: Map<string, Camera>): Program {
       const { from, to, zoom } = composition(s, name, n);
       const { width: w, height: h } = s;
       const span = n.ortho ? Math.max(w, h) : h;
-      const lens = view.info.lens * zoom;
+      const lens = s.view(name).info.lens * zoom;
       if (!n.ortho && (lens < 1 || lens > 10000))
         throw Error(name + ": fitted lens out of range");
       b.set(data, {

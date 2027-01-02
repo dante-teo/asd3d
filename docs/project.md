@@ -14,7 +14,7 @@ A production is a single directory ending in `.asd3d`. JSON describes the depend
 }
 ```
 
-Without defaults the CLI uses 1920 × 1080, 24 fps, 32 samples, Cycles and auto device selection. Choose `"cycles"` or `"annabelle"` in project defaults or a shot. The CLI override takes priority. Cycles uses Metal when available and otherwise CPU. Annabelle requires Metal. Check the available engines with `asd3d doctor --json`.
+Without defaults the CLI uses 1920 × 1080, 24 fps, 32 samples, Cycles and auto device selection. Choose `"lumi"`, `"cycles"` or `"annabelle"` in project defaults or a shot. The CLI override takes priority. Lumi and Cycles select Metal when available and otherwise use CPU. Annabelle requires Metal. Check the available engines with `asd3d doctor --json`.
 
 Annabelle is ASD3D’s Metal renderer built on EEVEE. In TypeScript use `ctx.engine === "annabelle"`. Native callbacks use Blender’s `BLENDER_EEVEE` registration and `scene.eevee` properties. Results and manifests report `Annabelle`.
 
@@ -27,6 +27,64 @@ Annabelle traces secondary rays against evaluated meshes and reconstructs indire
 For an off-camera mesh that should appear in reflections but contribute no diffuse bounce, set `visible_glossy: true` and `visible_diffuse: false` on the object in a native callback. Annabelle checks these flags independently for mesh rays, including on rough surfaces. Set both flags explicitly when animating visibility so an isolated frame produces the same result as sequence playback.
 
 Keep inputs inside the package. Leave outputs and caches outside. Links, Python files and native documents are rejected. Rendering, baking, previewing, benchmarking, review and profiling execute project TypeScript. Only use these commands with trusted projects. Each shot runs in a new Bun process with your filesystem and network permissions.
+
+## Lumi previews
+
+Use Lumi to check forms, silhouettes, poses, animation timing and framing. The same scene, shot patches, imported assets, camera, modifiers, rigs and simulation caches work across renderers. Select Lumi for one invocation to keep the production renderer unchanged.
+
+```sh
+asd3d preview examples/Beacon.asd3d --shot patrol --frames 1,24,48 --sizes 480x360 --engine lumi --json
+asd3d render examples/Beacon.asd3d --shot patrol --engine lumi --device cpu --scale 50 --sequence --json
+```
+
+Keep the frames of a shot in one invocation to share the evaluated scene, geometry and textures. Use `--device cpu` to leave the GPU free. The default `auto` checks Metal independently of Cycles. `--device metal` requires a compatible device. Read `renderer.lumiDevice` from `doctor --json` and confirm `device` and `hardware` in the render result.
+
+For a quick pose check, request the first, middle and last frames together. In the JSON result, expect a cold start followed by `timings[].incremental.mode` values of `incremental` when the scene can be retained. A frame can reuse geometry while `reused` is false. That flag means an existing output image was accepted without rendering.
+
+Set `lumi` in project defaults or a shot. Shot fields override the corresponding default fields. Other renderers ignore these settings. This complete shot uses the starter project's studio.
+
+```json
+{
+  "id": "clay",
+  "scene": "scene:studio",
+  "type": "image",
+  "engine": "lumi",
+  "lumi": {
+    "lighting": "matcap",
+    "matcap": "clay",
+    "color": "single",
+    "singleColor": "#dedbd6",
+    "outline": "#232933",
+    "shadows": 0.4,
+    "antiAliasing": "4x"
+  }
+}
+```
+
+| Setting | Effect |
+| --- | --- |
+| `lighting` | `studio` uses broad preview lights with optional `specular`, `worldSpace` and `rotation` in degrees. `flat` shows unlit colors. `matcap` shades by surface normal. |
+| `matcap`, `flipMatcap` | Choose `clay`, `chrome` or an image such as `asset:pearl` declared in `uses`. Flip mirrors the image horizontally. |
+| `color` | `texture` (default) uses the base image and material tint. `material` shows the viewport material. `object` uses the native object color. `attribute` uses the active color attribute. `random` gives each named object a stable color. `single` uses `singleColor`. |
+| `background`, `singleColor`, `outline` | Use hex colors or linear RGB triples between 0 and 1. The background defaults to world color. A transparent world keeps alpha on supported outputs. `outline` also accepts a boolean. |
+| `wireframe`, `backfaceCulling`, `xray` | Overlay polygon edges, hide back faces or see through surfaces. At `xray: 0.5`, opaque surfaces become half transparent. In `texture` mode a glTF `MASK` material keeps its cutouts. Lumi tests the mask before fading the visible pixels. At 1, mesh surfaces disappear. |
+| `cavity`, `cavityDistance`, `curvature` | Contact shading and edge contrast range from 0 to 2. The distance in scene units defaults to a radius based on projected size. Flat lighting starts with both effects off. |
+| `shadows`, `shadowDirection`, `shadowShift`, `shadowFocus` | Set shadow strength from 0 (off) to 1. A world-space vector points toward the light. Shift controls bias and focus adjusts the light terminator. Both range from 0 to 1. |
+| `depthOfField` | Approximate focus blur for perspective cameras with `aperture` and a numeric or named `focus`. |
+| `antiAliasing` | Choose `none`, `fast` or `4x`. By default one sample disables filtering and higher counts use the fast edge filter. Four-sample supersampling doubles each raster dimension. |
+
+In TypeScript, `ctx.engine === "lumi"` identifies a preview and `ctx.lumi` contains the authored settings. Use `asd3d native describe scene.lumi` for native controls. Native engine ID `LUMI` produces a Combined pass and optional depth. Studio lights and MatCaps stay readable without scene lights. Check final light transport, procedural shader graphs, reflections, displacement and shadow detail in the delivery renderer. Volume and strand previews use simplified shading. Lumi accepts perspective and orthographic cameras.
+
+### Choosing preview settings
+
+| Task | Suggested `lumi` fields |
+| --- | --- |
+| Separate overlapping objects | `{"color":"random","outline":true}` |
+| Check polygon edges and hidden surfaces | `{"lighting":"flat","color":"single","wireframe":true,"xray":0.45}` |
+| Check base textures and cutouts | `{"lighting":"flat","color":"texture"}` |
+| Inspect fine strands and thin silhouettes | `{"antiAliasing":"4x"}` |
+
+An explicit `antiAliasing` setting takes priority over `--samples`. For example, Beacon’s `patrol` shot keeps its fast filter at one sample. If you hit the raster size limit, switch from `4x` to `fast` or reduce `--sizes` for a preview or `--scale` for a render. At `4x`, a 3840 × 2160 image uses a 7680 × 4320 raster. The internal raster must fit within 16,384 pixels per side and 67,108,864 pixels total.
 
 ## How references work
 
@@ -434,11 +492,12 @@ Supply `uv` to choose a UV layer, `cage` to name a projection cage or `normalSpa
 
 ```sh
 asd3d bake examples/Fluids.asd3d --shot flow --json
+asd3d render examples/Fluids.asd3d --shot flow --frame 26 --sim-cache --engine lumi --device cpu --out drafts --json
 asd3d render examples/Fluids.asd3d --shot flow --frame 26 --sim-cache --engine annabelle --json
 asd3d render examples/Fluids.asd3d --shot flow --sim-cache --engine cycles --json
 ```
 
-Use `--sim-cache` or set `"simCache": true` in the shot. It can be combined with `--baked`. The shot command solves the full timeline without rendering. It saves compressed fire and smoke grids, water surfaces and secondary particles, and evaluated meshes for rigid bodies, cloth and soft bodies. Simulation runs on the CPU. Either renderer can use the result on Metal. During playback, skip explicit `b.simulate` calls.
+Use `--sim-cache` or set `"simCache": true` in the shot. It can be combined with `--baked`. The shot command solves the full timeline without rendering. It saves compressed fire and smoke grids, water surfaces and secondary particles, and evaluated meshes for rigid bodies, cloth and soft bodies. Simulation runs on the CPU. Lumi and Cycles can play the cache on CPU or Metal. Annabelle requires Metal. During playback, skip explicit `b.simulate` calls.
 
 **When to bake again** — Run `asd3d bake Film.asd3d --shot ID` after changing timing, extending the shot or editing a simulation input. This includes objects referenced by modifiers and constraints, even through other objects. For example, if a cached mesh uses `COPY_LOCATION` to follow `rig.tip`, moving either the tip or its parent changes the cached pose. Re-bake the whole shot if playback reports `Stale simulation bake`.
 
@@ -450,7 +509,7 @@ For custom storage pass `--out DIR` to `bake` and `--bakes DIR` to `render`. Ren
 
 ## Physics and volumes
 
-A fluid node defines a rectangular simulation domain. TypeScript controls its sources, timing and simulation steps. The bundled Mantaflow C++ library handles transport, pressure, combustion, particle motion and liquid meshing. The same simulation data works with Cycles and Annabelle.
+A fluid node defines a rectangular simulation domain. TypeScript controls its sources, timing and simulation steps. The bundled Mantaflow C++ library handles transport, pressure, combustion, particle motion and liquid meshing.
 
 Start with a small grid. This complete scene uses a still time of one second. Drop the three `time` fields for a video.
 
@@ -488,6 +547,8 @@ export default scene({
 | `particles: ["spray","foam","bubbles"]` | Enable native secondary particles and optionally adjust `particleAmount`, `particleRadius` and `particleMaterial` |
 
 The solver advances from zero on a fixed clock. A forward render keeps each named simulation alive between frames. Rewinding or changing its configuration rebuilds it from zero. Keep source schedules stable for efficient rendering. For random access, use `asd3d skills baking` to save the simulation before rendering. For complex authored fields, use `{ volume: "cloud" }` with a declared VDB asset, or pass `{ volume: { size: 4, resolution: 32, density, temperature } }`. The arrays are Float32Array values ordered X fastest, then Y and Z. Supply one finite nonnegative value per cell. For rectangular volumes, `resolution` and `size` can each be an XYZ triple. Temperature is an optional multiplier of the peak kelvin setting.
+
+**Lumi volume limits.** Lumi reads the scalar `density` and `temperature` grids. Each grid’s active bounding box must fit within 2,048 voxels per axis and 134,217,728 voxels total (512³). Empty space between active voxels counts. If you see `Lumi volume exceeds preview grid limits`, crop or resample the VDB, or remove stray distant voxels. Reducing image resolution leaves the grid unchanged.
 
 ### Other native simulations
 
@@ -582,9 +643,9 @@ The copy owns its local files. Swap the two vectors in its move.ts or vary `para
 
 ## CLI results and errors
 
-Run `asd3d doctor --json` in the environment that launches the job. A sandbox can report only CPU access on a Metal-capable Mac. If the result is unexpected, compare `renderer.executable`, `renderer.device` and `renderer.engines` with the same command in Terminal. Use `--device metal` to require GPU execution and confirm `hardware` in the render report.
+Run `asd3d doctor --json` in the environment that launches the job. A sandbox can report only CPU access on a Metal-capable Mac. If the result is unexpected, compare `renderer.executable`, `renderer.device`, `renderer.lumiDevice` and `renderer.engines` with the same command in Terminal. Use `--device metal` to require GPU execution and confirm `hardware` in the render report.
 
-With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (Cycles or Annabelle) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
+With `--json`, read stdout after checking the exit status. Render returns an array even for one shot. Each item includes `shot`, the absolute output `path`, `frames`, `width`, `height`, `fps`, `samples`, the selected `device`, `engine` (`Lumi`, `Cycles` or `Annabelle`) and native `version`. The `hardware` field identifies the device the renderer actually used. A fully cached video may omit it. A video rendered with `--keep-frames` also returns `frameDirectory`.
 
 In `timings[]`, `stages` reports milliseconds for evaluation, compilation, native preparation, rendering and publication. Cached frames report evaluation and verification. Serialization and native round trips overlap the native stages. `incremental.mode` distinguishes cold rebuilds, incremental changes, isolated scenes and cached PNGs. Check `reason`, `owner` when available and the submitted command count. For example, `native-read` needs a clean scene. Move read-only checks to review when practical. On a worker error, stderr JSON retains `error` and adds `diagnostic` with stage, shot, frame when known, scripts and a reproduction hint. Project stack locations include file, line and column when available. Validation errors may identify an object path instead.
 

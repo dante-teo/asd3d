@@ -75,7 +75,7 @@ Render options
   --depth 8|16        PNG bit depth
   --manifest          Write a timing and integrity report beside the output
   --scale PERCENT     Preview at 1–100% resolution
-  --engine ENGINE     cycles (default) or annabelle (Metal)
+  --engine ENGINE     cycles (default), annabelle (Metal) or lumi (CPU or Metal previews)
   --device DEVICE     auto (Metal if available), cpu or metal
   --baked             Reuse static Cycles scene lighting
   --no-baked          Ignore shot lighting bakes for this invocation
@@ -225,7 +225,7 @@ async function main(args: string[]) {
     const encoder = ffmpeg();
     return output(
       { version, renderer, ffmpeg: encoder },
-      `asd3d ${version}\nRenderer (${renderer.device}, ${renderer.engines.join(", ")})  ${renderer.executable}\nMantaflow  ${renderer.mantaflow}\nFFmpeg  ${encoder}`,
+      `asd3d ${version}\nRenderer (${renderer.engines.join(", ")})  ${renderer.executable}\nCycles  ${renderer.device}\nLumi  ${renderer.lumiDevice}\nMantaflow  ${renderer.mantaflow}\nFFmpeg  ${encoder}`,
     );
   }
   if (!input) throw new Error("Missing argument. Run asd3d --help");

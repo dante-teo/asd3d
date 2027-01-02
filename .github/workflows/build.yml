@@ -47,7 +47,7 @@ jobs:
           path: &blender-path |
             .build/native-install/Blender.app/Contents
             .build/native-${{ steps.inputs.outputs.tag }}/CMakeCache.txt
-          key: blender-${{ steps.inputs.outputs.base }}-${{ hashFiles('engine/headless.cmake', 'engine/native/*.*', 'engine/native/annabelle/**', '!engine/native/stage.ts', '!engine/native/releases.ts') }}
+          key: blender-${{ steps.inputs.outputs.base }}-${{ hashFiles('engine/headless.cmake', 'engine/native/*.*', 'engine/native/annabelle/**', 'engine/native/lumi/**', '!engine/native/stage.ts', '!engine/native/releases.ts') }}
       - name: Restore Mantaflow library
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: flow

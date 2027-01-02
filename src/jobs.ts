@@ -153,10 +153,11 @@ export type Work = JobInputs & {
 
 export function selectDevice(
   job: JobInputs,
-  available: Work["device"],
+  renderer: Pick<Renderer, "device" | "lumiDevice">,
 ): Work["device"] {
   if (job.bake?.kind === "simulation") return "cpu";
   const { device, engine } = job.settings;
+  const available = engine === "lumi" ? renderer.lumiDevice : renderer.device;
   const selected = device === "auto" ? available : device;
   if (engine === "annabelle" && selected !== "metal")
     throw Error(
@@ -189,7 +190,7 @@ export function workerRequest(
     ...job,
     work,
     renderer,
-    device: selectDevice(job, renderer.device),
+    device: selectDevice(job, renderer),
     verbose: opts.verbose,
     streamProgress: opts.streamProgress,
     resume: job.video && !!opts.resume,

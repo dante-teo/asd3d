@@ -1,6 +1,6 @@
 # Native engine
 
-TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), Cycles and [Annabelle](annabelle.md), ASD3D’s successor to EEVEE, and its native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
+TypeScript owns package loading, scene authoring, animation, simulation scheduling and rendering jobs. The engine uses the Blender revision in [upstream.lock.json](upstream.lock.json), [Lumi](lumi.md) for native previews, Cycles, [Annabelle](annabelle.md) and the native Mantaflow kernels. No Python interpreter, bindings, startup scripts or add-ons are loaded.
 
 **Experimental Cycles overlay** — Only candidate validation builds enable this overlay. The latest M1 Max check failed numerical equivalence on the first frame of both test shots. The combined lightmap passed only on retry. See the [validation results](cycles-performance.md#current-validation-status) and [reproduction steps](cycles-performance.md#reproduction) before assessing the overlay.
 
@@ -26,7 +26,7 @@ Manual Homebrew builds and scheduled tests on main share the same native caches.
 | Changed input | Work on a warm runner |
 | --- | --- |
 | CLI, runtime, docs or project files | Reuse both native components |
-| Blender bridge, Cycles, node discovery, overlay or headless flags | Rebuild Blender with cached compiler objects |
+| Blender bridge, Lumi, Cycles, node discovery, overlay or headless flags | Rebuild Blender with cached compiler objects |
 | Mantaflow sources, headers or generator | Rebuild Mantaflow with its own compiler cache |
 | Staging filter | Reapply the filter to cached build outputs |
 | Pinned source or Apple toolchain | Rebuild both components |
@@ -137,7 +137,7 @@ For a behavior-preserving upgrade, flag any alpha change, RGB error over two 8-b
 
 - `sync` checks out the pinned upstream commit under `.build/sources/<tag>`, initializes the matching Apple library submodule and fetches LFS inputs. Python library objects are excluded. The upstream repository itself includes unused source for platforms and modules that are excluded from this build.
 - [build.ts](native/build.ts) makes a disposable build tree under `.build/native-src-<tag>`. The source checkout remains unchanged. Every overlay edit is derived from the original pinned file. The native Blender and standalone Mantaflow build directories are `.build/native-<tag>` and `.build/mantaflow-<tag>`.
-- [headless.cmake](headless.cmake) selects render backends. [lean.ts](native/lean.ts) edits CMake dependencies, source lists, shader generation, RNA and mixed implementation files before configuration. [offscreen.mm](native/offscreen.mm) creates Metal contexts for Annabelle and shader workers. Cycles supports CPU and Metal. Neither engine needs a desktop window.
+- [headless.cmake](headless.cmake) selects render backends. [lean.ts](native/lean.ts) edits CMake dependencies, source lists, shader generation, RNA and mixed implementation files before configuration. [offscreen.mm](native/offscreen.mm) creates Metal contexts for Annabelle and shader workers. Lumi uses its own offscreen Metal pipeline. Cycles and Lumi also support CPU rendering. All three engines run without a desktop window.
 - [discover.ts](native/discover.ts) registers Blender nodes at build time. [cycles.cpp](native/cycles.cpp), [settings.inc](native/settings.inc) and [passes.inc](native/passes.inc) register the native Cycles render engine, RNA properties and render passes. Review settings, pass names and device selection against the pinned source on version updates.
 - [stage.ts](native/stage.ts) follows dylib dependencies from the renderer, Mantaflow and dynamically loaded CPU and Metal denoisers. Staging and the audit share [bundle checks](bundle.ts). Staging and the CLI use the same [probe and protocol version](native/protocol.ts), which the build passes to the bridge. Preserve bundled license notices. The Cycles resource path contains shader and kernel sources for the Metal compiler.
 
@@ -150,6 +150,7 @@ The executable accepts only the ASD3D job channel. [runtime.inc](native/runtime.
 | DNA, RNA, kernel and dependency graph | Typed data, animation evaluation, constraints, rigging, modifiers and simulation |
 | BMesh, geometry nodes and selected editor functions | Topology, UVs, weights, material slots, keying, import and baking |
 | Render pipeline, draw manager, GPU and compositor | Annabelle, Grease Pencil, shader compilation, passes and final image composition |
+| Lumi | Evaluated mesh, strand, cloud and volume previews on CPU or Metal |
 | Cycles and denoising devices | Path tracing, texture and lighting bakes |
 | Image, font, movie and asset IO | Text geometry, textures, sequences, color management and asset decoding |
 | Mantaflow and OpenVDB | Fluid kernels, density grids and cached simulation playback |
@@ -191,7 +192,10 @@ With `ASD3D_TRACE=1` and `--verbose`, stderr reports the following records. Dura
 | ASD3D_FRAME | submitted and total command counts excluding render, diff and staging, JSON encoding, round trip, callback evaluation |
 | ASD3D_BATCH | native JSON parsing, command execution |
 | ASD3D_PIPELINE | pipeline graph, full render pipeline, file writing |
+| ASD3D_LUMI | triangles, mesh builds, cache hits, uploads, draw calls, initialization, sync, setup, raster, resolve, GPU time, CPU projected vertices (including shadows) |
 | ASD3D_ENGINE | graph reuse flag, engine graph evaluation, renderer call |
+
+For `ASD3D_LUMI`, the first five fields and the final field are counts. The final field counts CPU vertex projections across camera and shadow passes and is zero on Metal. A mesh split across several materials can add draw calls without adding projections. See [Lumi diagnostics](lumi.md#diagnosing-reuse) for examples.
 
 The first field of `ASD3D_ENGINE` is 1 when the engine already had a dependency graph at initialization. Engine measurements are inside the pipeline time. The round trip includes every native request for the frame, including camera queries. Subtract the sum of native batch times to estimate transport and scheduling overhead.
 
@@ -224,7 +228,7 @@ bun test tests/review.test.ts -t 'malformed RGB metadata'
 
 Confirm that `renderer.device` is `metal` in the doctor output. The focused visibility test returns early on CPU. For [frame publication](../src/delivery.ts), keep the native RGB checks consistent with the decoder used on resume. Before renaming a frame, the fast path checks chunk CRCs, requires four bytes for `gAMA` and six for RGB `tRNS` when present, and inflates every scanline. The freshly published sequence check relies on that validation and compares hashes. Standalone sequence verification decodes the PNGs again.
 
-Run the complete checks before publishing a build. On a Metal host, `test:metal` runs `test:render` with GPU access required. On a CPU-only host, use `bun run test:render` and verify the GPU paths separately before release.
+Run the complete checks before publishing a build. On a Metal host, confirm both `renderer.device` and `renderer.lumiDevice` are `metal`. Run `test:metal` to require GPU access and include the extra Lumi hardware checks. On a CPU-only host, use `bun run test:render` and verify the GPU paths separately before release.
 
 ```sh
 bun engine/audit.ts
@@ -233,6 +237,7 @@ bun run test
 bun run test:metal
 bun run test:live
 ./asd3d native describe scene.render.engine
+./asd3d preview examples/Beacon.asd3d --shot patrol --frames 1,24,48 --engine lumi --device cpu --out .build/lumi-cpu --json
 ./asd3d render examples/Studio.asd3d --shot poster --engine cycles --device cpu --out .build/cpu
 ./asd3d render examples/Studio.asd3d --shot poster --engine cycles --device metal --out .build/metal
 ./asd3d render examples/Fluids.asd3d --shot poster --engine annabelle --out .build/annabelle

@@ -1,7 +1,25 @@
 # Native build and render measurements
 
-These historical measurements and commands use older builds. See the [M1 Max measurements](annabelle-performance.md) for the current renderer and [Annabelle](annabelle.md) for the original quality comparisons.
+See [Lumi](lumi.md) for preview diagnostics, [Annabelle measurements](annabelle-performance.md) for Metal rendering and [Annabelle](annabelle.md) for the original quality comparisons.
 
+## Lumi preview measurements
+
+These are historical results from an Apple M1 Max with Blender 5.3.1, before the CPU projection reuse and X-ray fixes. The [measurement commands](lumi.md#measuring-frame-time) use the same shots and frame order. Use a fresh run to evaluate changes to the renderer.
+
+**Median milliseconds per warm frame**, 640 × 360 with PNG output
+
+| Renderer | Beacon · patrol (110,118 triangles) | Eclipse · orbit (6,383,040 triangles) |
+| --- | ---: | ---: |
+| Lumi Metal | 9.07 | 39.39 |
+| Lumi CPU | 14.27 | 47.05 |
+| Blender Workbench | 26.29 | 56.38 |
+| Annabelle Metal | 139.85 | 3,114.90 |
+| Cycles CPU | 226.56 | 2,629.41 |
+| Cycles Metal | 354.16 | 2,644.88 |
+
+Each run requested frames 1, 8, 16, 20, 24, 32, 40 and 48 once. The table excludes frame 1. First-frame costs matter for isolated stills. On Beacon, Lumi took 342 ms on CPU and 1,144 ms on Metal for the first frame. On Eclipse those times were 598 ms and 678 ms. Metal compiles shaders when the session starts. Keep related frames in one invocation to share that setup.
+
+ASD3D used one sample and measured `timings[].elapsedMs`, including scene evaluation, native updates and PNG writing. Stock Workbench used exported evaluated meshes and poses, studio lighting, material colors, cavity and no anti-aliasing. Its timer covered rendering and PNG writing after pose application, excluding ASD3D evaluation and export. The renderers perform different lighting and filtering work. These figures describe preview latency for these two shots and do not establish equivalent image quality.
 
 ## Scene reuse in smart-baked previews on Metal
 

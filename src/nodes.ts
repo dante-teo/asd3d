@@ -640,7 +640,15 @@ export function validateNodes(nodes: Nodes, path = "scene") {
       }
       const valid = (i: number) => i < mesh.length;
       if (
-        faces.some((f) => !f.every(valid) || new Set(f).size !== f.length) ||
+        faces.some((f) => {
+          if (!f.every(valid)) return true;
+          if (f.length > 4) return new Set(f).size !== f.length;
+          const a = f[0],
+            b = f[1],
+            c = f[2],
+            d = f[3];
+          return a === b || a === c || b === c || a === d || b === d || c === d;
+        }) ||
         edges.some(([a, b]) => !valid(a) || !valid(b) || a === b) ||
         (uv && uv.length !== mesh.length) ||
         (cornerUV &&
@@ -721,6 +729,9 @@ export async function loadEntries(job: JobInputs) {
     override?: Partial<Pick<Frame, "samples" | "width" | "height">>,
   ) => {
     reads.clear();
+    const cap = settings.lumi?.matcap;
+    if (settings.engine === "lumi" && cap?.startsWith("asset:"))
+      asset(cap.slice(6));
     const start = shot.type === "video" ? shot.start : frame;
     const end = shot.type === "video" ? shot.end : start;
     const fragments = new Map<string, Nodes>();

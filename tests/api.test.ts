@@ -11,8 +11,8 @@ import { applyShot, validateNodes, loadEntries } from "../src/nodes.ts";
 import { plan, selectDevice } from "../src/jobs.ts";
 import { loadProject } from "../src/project.ts";
 import { compiler } from "../src/geometry.ts";
-import { renderEngine } from "../src/schema.ts";
-import { motionLayout } from "../src/smartMotion.ts";
+import { renderEngine, schemas, settingsFor } from "../src/schema.ts";
+import { motionCompiler, motionLayout } from "../src/smartMotion.ts";
 
 test("smart playback tracks focus and cloud motion but rechecks geometry", () => {
   const scene: Nodes = {
@@ -227,9 +227,131 @@ test("fluid, volume, point and physics nodes validate domains and array sizes", 
     expect(() => validateNodes({ bad: invalid } as Nodes)).toThrow("scene.bad");
 });
 
-test("the engine contract has exactly two renderers", () => {
-  expect(renderEngine.options).toEqual(["cycles", "annabelle"]);
+test("the engine contract exposes the three ASD3D renderers", () => {
+  expect(renderEngine.options).toEqual(["cycles", "annabelle", "lumi"]);
   expect(renderEngine.safeParse("eevee").success).toBe(false);
+});
+
+test("Lumi settings merge by field and require valid colors, assets and directions", async () => {
+  const lib = loadProject("examples/Studio.asd3d");
+  const poster = lib.get("shot:poster");
+  if (poster.kind !== "shot") throw Error("Missing poster");
+  const shot = schemas.shot.parse({
+    ...poster.data,
+    engine: "lumi",
+    lumi: { lighting: "matcap", outline: "#224460", antiAliasing: "4x" },
+  });
+  expect(
+    settingsFor(
+      {
+        ...lib.project,
+        defaults: { lumi: { outline: false, matcap: "chrome" } },
+      },
+      shot,
+    ).lumi,
+  ).toEqual({ ...shot.lumi, matcap: "chrome" });
+  expect(
+    schemas.shot.safeParse({ ...shot, lumi: { matcap: "asset:pearl" } })
+      .success,
+  ).toBeTrue();
+  for (const lumi of [
+    { matcap: "../file.png" },
+    { shadowDirection: [0, 0, 0] },
+    { outline: "#zzzzzz" },
+    { xray: -1 },
+    { shadows: 1.5 },
+    { lighting: "photoreal" },
+    { unknown: 1 },
+  ])
+    expect(schemas.shot.safeParse({ ...shot, lumi }).success).toBeFalse();
+  const job = plan(lib, shot, { device: "auto" });
+  const cpu = { device: "metal", lumiDevice: "cpu" } as const;
+  const metal = { device: "cpu", lumiDevice: "metal" } as const;
+  expect(selectDevice(job, cpu)).toBe("cpu");
+  expect(selectDevice(job, metal)).toBe("metal");
+  expect(selectDevice(plan(lib, shot, { device: "cpu" }), metal)).toBe("cpu");
+  expect(() =>
+    selectDevice(plan(lib, shot, { device: "metal" }), cpu),
+  ).toThrow("Metal unavailable");
+  const { nodes, ctx } = await (await loadEntries(job))(job.start);
+  const { commands } = await compiler()(nodes, ctx);
+  expect(ctx.lumi?.outline).toBe("#224460");
+  expect(commands).toContainEqual({
+    set: "scene.lumi",
+    args: expect.objectContaining({
+      lighting: "MATCAP",
+      outline: true,
+      anti_aliasing: "SSAA",
+    }),
+  });
+});
+
+test("Lumi reuses nested command ownership and only restores directed cameras", async () => {
+  const lib = loadProject("examples/Studio.asd3d");
+  const poster = lib.get("shot:poster");
+  if (poster.kind !== "shot") throw Error("Missing poster");
+  const job = plan(lib, poster.data, { engine: "lumi" });
+  const { ctx } = await (await loadEntries(job))(job.start);
+  const compile = compiler();
+  const prepare = motionCompiler();
+  const frame = async (x: number, depthOfField = false) => {
+    const nodes: Nodes = {
+      set: { group: { prop: { box: 1, at: [x, 0, 0] } } },
+      eye: { camera: [0, -4, 1], focus: "set.prop", aperture: 0.02 },
+      other: { camera: [0, 4, 1], target: "set.prop" },
+    };
+    const build = () =>
+      compile(nodes, { ...ctx, lumi: { depthOfField } }, "eye", ".", {
+        persistent: true,
+        trackMotion: true,
+      });
+    // Each shot has its own compiler template and fixed settings.
+    if (depthOfField) return build();
+    return (await prepare(motionLayout(nodes, 1, {}), x, build)).compiled;
+  };
+  const a = await frame(1);
+  const b = await frame(2);
+  expect(b.sequence).toBe(a.sequence);
+  expect(b.sequence!.direction).toBeUndefined();
+  expect(b.sequence!.directedFields.size).toBe(0);
+  const i = b.commands.findIndex((c) =>
+    (c.args as { location?: number[] })?.location?.[0] === 2,
+  );
+  expect(b.sequence!.owners[i]).toBe("set.prop");
+  expect(a.commands[i]!.args).toMatchObject({ location: [1, 0, 0] });
+  const focused = await frame(3, true);
+  expect(focused.sequence!.direction).toBeFunction();
+  const owners = [...focused.sequence!.directedFields].map(
+    (index) => focused.sequence!.owners[index],
+  );
+  expect(new Set(owners)).toEqual(new Set(["eye"]));
+});
+
+test("Lumi transform reuse still detects in-place point, face, material and native edits", () => {
+  const mesh: [number, number, number][] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+  ];
+  const faces = [[0, 1, 2]];
+  const item = { mesh, faces, material: "#fff" as `#${string}` };
+  const eye = { camera: [0, -4, 0] as [number, number, number], fov: 42 };
+  const key = () => motionLayout({ item, eye }, 4, {})!.key;
+  const first = key();
+  eye.fov = 25;
+  eye.camera[0] = 1;
+  expect(key()).toBe(first);
+  mesh[0]![2] = 0.3;
+  const raised = key();
+  expect(raised).not.toBe(first);
+  faces[0]!.reverse();
+  const reversed = key();
+  expect(reversed).not.toBe(raised);
+  item.material = "#333";
+  expect(key()).not.toBe(reversed);
+  expect(
+    motionLayout({ item, custom: { native() {} } }, 4, {}),
+  ).toBeUndefined();
 });
 
 test("engine overrides take precedence, and Annabelle cannot accidentally render on CPU", async () => {
@@ -331,16 +453,18 @@ test("device resolution distinguishes simulation from GPU baking and playback", 
   const wide = lib.get("shot:wide");
   if (wide.kind !== "shot") throw Error("Missing wide");
   const job = plan(lib, wide.data, {});
-  expect(selectDevice(job, "metal")).toBe("metal");
-  expect(() => selectDevice(job, "cpu")).toThrow("Annabelle needs a Metal");
+  const cpu = { device: "cpu", lumiDevice: "metal" } as const;
+  const metal = { device: "metal", lumiDevice: "cpu" } as const;
+  expect(selectDevice(job, metal)).toBe("metal");
+  expect(() => selectDevice(job, cpu)).toThrow("Annabelle needs a Metal");
   const cycles = plan(lib, wide.data, { engine: "cycles", device: "metal" });
-  expect(selectDevice({ ...cycles, bake: { kind: "simulation" } }, "cpu")).toBe(
+  expect(selectDevice({ ...cycles, bake: { kind: "simulation" } }, cpu)).toBe(
     "cpu",
   );
   expect(() =>
     selectDevice(
       { ...cycles, bake: { kind: "lighting", size: 64, pass: "combined" } },
-      "cpu",
+      cpu,
     ),
   ).toThrow("Metal unavailable");
   expect(
@@ -349,7 +473,7 @@ test("device resolution distinguishes simulation from GPU baking and playback", 
         ...cycles,
         bake: { kind: "texture", object: "floor", size: 64, pass: "NORMAL" },
       },
-      "metal",
+      metal,
     ),
   ).toBe("metal");
 });
@@ -443,7 +567,7 @@ test("callback overrides survive owner edits through a different native path", a
       {
         commands: [move],
         sequence: {
-          owners: new Map([[move, "hero"]]),
+          owners: ["hero"],
           directedFields: new Set(),
           file: "unused",
           bytes: new Blob(),
@@ -472,8 +596,8 @@ test("native reads flush a clean frame once and invalidate the previous delta", 
     return batch.at(-1)?.get ? 7 : undefined;
   });
   const sequence = {
-    owners: new Map(),
-    directedFields: new Set<Record<string, unknown>>(),
+    owners: [],
+    directedFields: new Set<number>(),
     bytes: new Blob(),
     file: "unused",
     rig: (b: import("../src/native.ts").Session) =>

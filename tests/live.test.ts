@@ -11,6 +11,7 @@ test.skipIf(!process.env.ASD3D_LIVE)(
     const dir = mkdtempSync(join(tmpdir(), "asd3d-live-test-"));
     const root = init(join(dir, "Test.asd3d"));
     const session = await interactivePreview(root, "turn", {
+      device: "cpu",
       scale: 10,
       samples: 1,
       frame: 7,
@@ -66,27 +67,30 @@ test.skipIf(!process.env.ASD3D_LIVE)(
   30000,
 );
 
-test.skipIf(!process.env.ASD3D_LIVE)(
-  "interactive still previews use the requested frame",
-  async () => {
-    const dir = mkdtempSync(join(tmpdir(), "asd3d-still-"));
-    try {
-      const root = init(join(dir, "Test.asd3d"));
-      const session = await interactivePreview(root, "poster", {
-        scale: 10,
-        samples: 1,
-        frame: 12,
-      });
+for (const engine of ["cycles", "lumi"] as const)
+  test.skipIf(!process.env.ASD3D_LIVE)(
+    `interactive ${engine} still previews use the requested frame`,
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "asd3d-still-"));
       try {
-        expect(await (await fetch(session.url + "state")).json()).toMatchObject(
-          { start: 12, end: 12, frame: 12 },
-        );
+        const root = init(join(dir, "Test.asd3d"));
+        const session = await interactivePreview(root, "poster", {
+          engine,
+          device: "cpu",
+          scale: 10,
+          samples: 1,
+          frame: 12,
+        });
+        try {
+          expect(await (await fetch(session.url + "state")).json()).toMatchObject(
+            { start: 12, end: 12, frame: 12 },
+          );
+        } finally {
+          await session.close();
+        }
       } finally {
-        await session.close();
+        rmSync(dir, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-  30000,
-);
+    },
+    30000,
+  );

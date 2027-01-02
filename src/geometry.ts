@@ -93,17 +93,23 @@ export function poseFields(n: Transform | Camera): Fields {
   };
 }
 
+type Tube = Extract<Node, { tube: Vec[] }>;
+
+// Both mesh transports must sample the same curve at the same resolution.
+function tubePath(n: Tube) {
+  return {
+    path: new CatmullRomCurve3(n.tube.map(vector), n.closed),
+    segments: n.tube.length * 12,
+  };
+}
+
 function geometry(n: Node, ctx: Frame): BufferGeometry {
   if ("svg" in n) return svgGeometry(ctx.asset(n.svg), n);
   if ("torus" in n) return new TorusGeometry(...n.torus, 32, 96);
-  if ("tube" in n)
-    return new TubeGeometry(
-      new CatmullRomCurve3(n.tube.map(vector), n.closed),
-      n.tube.length * 12,
-      n.radius,
-      16,
-      n.closed,
-    );
+  if ("tube" in n) {
+    const { path, segments } = tubePath(n);
+    return new TubeGeometry(path, segments, n.radius, 16, n.closed);
+  }
   if ("text" in n && n.font) {
     const font = new FontLoader().parse(
       JSON.parse(readFileSync(ctx.asset(n.font), "utf8")),
@@ -137,7 +143,9 @@ export function renderSettings({
   fps,
 }: Pick<Frame, "engine" | "width" | "height" | "fps">) {
   return {
-    engine: engine === "annabelle" ? "BLENDER_EEVEE" : "CYCLES",
+    engine: { cycles: "CYCLES", annabelle: "BLENDER_EEVEE", lumi: "LUMI" }[
+      engine
+    ],
     resolution_x: width,
     resolution_y: height,
     resolution_percentage: 100,
@@ -151,7 +159,43 @@ export function sampleCommand(
 ): Command {
   return engine === "annabelle"
     ? { set: "scene.eevee", args: { taa_render_samples: samples } }
-    : { set: "scene.cycles", args: { samples } };
+    : { set: "scene." + engine, args: { samples } };
+}
+
+function lumiSettings({ lumi: l = {}, asset }: Frame): Fields {
+  const fields: Fields = {};
+  if (l.lighting) fields.lighting = l.lighting.toUpperCase();
+  if (l.color) fields.color_type = l.color.toUpperCase();
+  if (l.singleColor) fields.single_color = rgb(l.singleColor);
+  if (l.matcap?.startsWith("asset:"))
+    fields.matcap_path = asset(l.matcap.slice(6));
+  else if (l.matcap) fields.matcap = l.matcap.toUpperCase();
+  if (l.outline !== undefined) {
+    fields.outline = !!l.outline;
+    if (typeof l.outline !== "boolean") fields.outline_color = rgb(l.outline);
+  }
+  if (l.antiAliasing)
+    fields.anti_aliasing =
+      l.antiAliasing === "4x" ? "SSAA" : l.antiAliasing.toUpperCase();
+  for (const [name, value] of Object.entries({
+    flip_matcap: l.flipMatcap,
+    world_space: l.worldSpace,
+    rotation: l.rotation,
+    specular: l.specular,
+    backface_culling: l.backfaceCulling,
+    wireframe: l.wireframe,
+    xray: l.xray,
+    cavity: l.cavity,
+    cavity_distance: l.cavityDistance,
+    curvature: l.curvature,
+    shadows: l.shadows,
+    shadow_direction: l.shadowDirection,
+    shadow_shift: l.shadowShift,
+    shadow_focus: l.shadowFocus,
+    depth_of_field: l.depthOfField,
+  }))
+    if (value !== undefined) fields[name] = value;
+  return fields;
 }
 
 export function compiler() {
@@ -159,6 +203,11 @@ export function compiler() {
   const textures = new WeakMap<object, string>();
   const model = modelLibrary();
   const fluid = fluidLibrary();
+  function nativeAccess(list: Nodes): boolean {
+    return Object.values(list).some(
+      (n) => "native" in n || ("group" in n && nativeAccess(n.group)),
+    );
+  }
   const compile = async (
     nodes: Nodes,
     ctx: Frame,
@@ -184,6 +233,7 @@ export function compiler() {
         set: "scene.render",
         args: {
           ...renderSettings(ctx),
+          ...(ctx.engine === "lumi" ? { dither_intensity: 0 } : {}),
           compositor_device: "CPU",
           compositor_denoise_device: "CPU",
         },
@@ -215,6 +265,8 @@ export function compiler() {
       { set: "scene.view_settings", args: { view_transform: "Standard" } },
     );
     const programs: Program[] = [];
+    if (ctx.engine === "lumi" && ctx.lumi)
+      commands.push({ set: "scene.lumi", args: lumiSettings(ctx) });
     const bounce = options.lighting
       ? restoreLighting(options.lighting, commands)
       : undefined;
@@ -222,13 +274,15 @@ export function compiler() {
     let strands = 0;
     const rigs = new Map<string, Extract<Node, { bones: unknown }>>();
     const characters = new Map<string, Extract<Node, { mesh: Vec[] }>>();
-    const directed = new Map<string, Camera>();
-    const cameras = new Map<string, { name: string; active?: boolean }>();
+    const cameras = new Map<
+      string,
+      { name: string; node: Camera; start: number; end: number }
+    >();
     const chunks: BlobPart[] = [];
     let offset = 0,
       owner = "";
-    const owners = new Map<Command, string>();
-    const directedFields = new Set<Command>();
+    const owners: (string | undefined)[] = [];
+    const directedFields = new Set<number>();
     const counters = new Map<string, number>();
     const alias = () => {
       const key = options.persistent ? owner : "";
@@ -239,10 +293,7 @@ export function compiler() {
     };
     function mark(start: number) {
       if (!options.persistent || !owner) return;
-      for (let i = start; i < commands.length; i++) {
-        const c = commands[i]!;
-        if (!owners.has(c)) owners.set(c, owner);
-      }
+      for (let i = start; i < commands.length; i++) owners[i] ??= owner;
     }
     const meshFile = join(folder, "scene.bin");
     const set = (set: string, args: Fields) => commands.push({ set, args });
@@ -267,12 +318,21 @@ export function compiler() {
       call("scene.collection.objects.link", { object: ref(ob) });
       return ob;
     }
+    // Project callbacks can inspect materials and edit mesh data. Retain
+    // the ordinary construction stream whenever a callback may observe it.
+    const plainPreview =
+      ctx.engine === "lumi" &&
+      ctx.task === "render" &&
+      !options.cameraOptional &&
+      !options.lighting &&
+      !nativeAccess(nodes);
     const { material, attach, image } = materialLibrary(
       commands,
       alias,
       options.textureFolder ?? folder,
       ctx,
       options.persistent ? { owner: () => owner, textures } : undefined,
+      plainPreview,
     );
     function points(
       name: string,
@@ -400,6 +460,38 @@ export function compiler() {
       attach(ob, mat);
       return ob;
     }
+    // A tube's ring frames determine every vertex, normal, corner and UV.
+    // Send those frames once, using the same path sampling as TubeGeometry.
+    function tube(name: string, n: Tube) {
+      const { path, segments } = tubePath(n);
+      const rings = segments + (n.closed ? 0 : 1);
+      const { normals, binormals } = path.computeFrenetFrames(
+        segments,
+        !!n.closed,
+      );
+      const frames = new Float64Array(rings * 9);
+      const center = new Vector3();
+      for (let i = 0; i < rings; ++i) {
+        path.getPointAt(i / segments, center).toArray(frames, 9 * i);
+        normals[i]!.toArray(frames, 9 * i + 3);
+        binormals[i]!.toArray(frames, 9 * i + 6);
+      }
+      const ob = alias();
+      commands.push({
+        mesh: true,
+        name,
+        as: ob,
+        file: meshFile,
+        offset,
+        tube: segments,
+        radius: n.radius,
+        closed: !!n.closed,
+      });
+      chunks.push(frames);
+      offset += frames.byteLength;
+      attach(ob, material(n.material));
+      return ob;
+    }
     function mesh(
       name: string,
       g: BufferGeometry,
@@ -499,6 +591,7 @@ export function compiler() {
       }
     }
     let simulate = false;
+    let constrained = false;
     function dynamics(
       ob: string,
       n: Dynamics & {
@@ -508,7 +601,14 @@ export function compiler() {
     ) {
       modifiers(ob, n.modifiers);
       if (n.outline) {
-        attach(ob, material({ nodes: ink(n.outline.color ?? "#171625") }));
+        const color = n.outline.color ?? "#171625";
+        attach(
+          ob,
+          material({
+            nodes: ink(color),
+            ...(ctx.engine === "lumi" ? { color } : {}),
+          }),
+        );
         modifiers(ob, {
           Outline: {
             type: "SOLIDIFY",
@@ -526,6 +626,7 @@ export function compiler() {
       for (const [name, { type, ...values }] of Object.entries(
         n.constraints ?? {},
       )) {
+        constrained = true;
         const target = call(ob + ".constraints.new", { type });
         set(target, { name, ...values });
       }
@@ -626,6 +727,8 @@ export function compiler() {
           sky = true;
           if (n.transparent) set("scene.render", { film_transparent: true });
           const id = call("data.worlds.new", { name: "Sky" });
+          if (ctx.engine === "lumi")
+            set(id, { color: rgb(ctx.lumi?.background ?? n.world) });
           set("scene", { world: ref(id) });
           set(id + '.node_tree.nodes["Background"]', {
             'inputs["Color"].default_value': [...rgb(n.world), 1],
@@ -650,30 +753,30 @@ export function compiler() {
         if ("camera" in n) {
           const data = call("data.cameras.new", { name });
           ob = object(name, data);
-          if (needsCameraDirection(n)) directed.set(name, n);
           const projection = commands.length;
           setMotion(name, ob, n, poseFields);
-          set(
-            data,
-            n.ortho
+          setMotion(name, data, n, (node): Fields => {
+            if (!("camera" in node)) throw Error("Expected a camera");
+            return node.ortho
               ? {
                   type: "ORTHO",
-                  ortho_scale: n.ortho * Math.max(1, ctx.width / ctx.height),
+                  ortho_scale: node.ortho * Math.max(1, ctx.width / ctx.height),
                 }
               : {
                   type: "PERSP",
                   sensor_fit: "VERTICAL",
                   sensor_height: sensorHeightMm,
-                  lens: sensorHeightMm / 2 / halfFovTangent(n),
-                },
-          );
+                  lens: sensorHeightMm / 2 / halfFovTangent(node),
+                };
+          });
           if (n.aperture) setMotion(name, data + ".dof", n, dofFields);
-          if (options.persistent) {
-            set(data, { shift_x: 0, shift_y: 0 });
-            if (directed.has(name))
-              for (const c of commands.slice(projection)) directedFields.add(c);
-          }
-          cameras.set(name, { name: ob, active: n.active });
+          if (options.persistent) set(data, { shift_x: 0, shift_y: 0 });
+          cameras.set(name, {
+            name: ob,
+            node: n,
+            start: projection,
+            end: commands.length,
+          });
         } else if ("light" in n) {
           const [w, h] = pair(n.size ?? (n.type === "area" ? 1 : 0));
           const type = n.type?.toUpperCase() ?? (w ? "AREA" : "POINT");
@@ -922,11 +1025,25 @@ export function compiler() {
               });
             defer(() => dynamics(ob, n));
           } else {
-            if ("mesh" in n && (n.skin || n.shapes)) characters.set(name, n);
-            ob =
-              "mesh" in n
-                ? polygons(name, n)
-                : mesh(name, geometry(n, ctx), material(n.material));
+            if ("mesh" in n) {
+              if (n.skin || n.shapes) characters.set(name, n);
+              ob = polygons(name, n);
+            } else if (
+              "tube" in n &&
+              plainPreview &&
+              !n.modifiers &&
+              !n.outline &&
+              !n.constraints &&
+              !n.rigid &&
+              !n.cloth &&
+              !n.softBody &&
+              !n.collision &&
+              !n.cache
+            ) {
+              ob = tube(name, n);
+            } else {
+              ob = mesh(name, geometry(n, ctx), material(n.material));
+            }
             defer(() => dynamics(ob, n));
           }
           setMotion(name, ob, n, poseFields);
@@ -952,12 +1069,7 @@ export function compiler() {
         if (ctx.frame % 1)
           b.call("scene.frame_set", { frame, subframe: ctx.frame % 1 });
       });
-    const direction =
-      directed.size && ctx.task === "render"
-        ? directCameras(directed)
-        : undefined;
-    if (!options.persistent && direction) programs.push(direction);
-    const active = [...cameras.values()].filter((x) => x.active);
+    const active = [...cameras.values()].filter((x) => x.node.active);
     const camera = pinned
       ? cameras.get(pinned)
       : active.length === 1
@@ -965,6 +1077,22 @@ export function compiler() {
         : cameras.size === 1
           ? [...cameras.values()][0]
           : undefined;
+    // Only writes actually overridden by direction need restoring next frame.
+    const directed = new Map<string, Camera>();
+    const activeOnly =
+      plainPreview && camera && !rig && !programs.length && !constrained;
+    const focus = !activeOnly || !!ctx.lumi?.depthOfField;
+    if (ctx.task === "render") {
+      for (const [name, entry] of cameras) {
+        if (activeOnly && entry !== camera) continue;
+        if (!needsCameraDirection(entry.node, focus)) continue;
+        directed.set(name, entry.node);
+        if (options.persistent)
+          for (let i = entry.start; i < entry.end; i++) directedFields.add(i);
+      }
+    }
+    const direction = directed.size ? directCameras(directed, focus) : undefined;
+    if (!options.persistent && direction) programs.push(direction);
     if (
       ctx.task === "render" &&
       !options.cameraOptional &&

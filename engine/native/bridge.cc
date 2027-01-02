@@ -41,6 +41,8 @@
 #include "GPU_context.hh"
 #include "WM_api.hh"
 #include "WM_types.hh"
+#include "lumi/lumi.hh"
+#include "lumi/tube.hh"
 
 namespace blender {
 // One synchronous job stream per process. EEVEE runs on render threads.
@@ -118,6 +120,7 @@ struct Bridge {
   Render *sequence = nullptr;
   void finish_sequence()
   {
+    asd_lumi_reset();
     if (sequence) {
       asd_cycles_persistent(false);
       asd_set_sequence(nullptr);
@@ -971,6 +974,11 @@ struct Bridge {
   }
   void mesh(const Json &cmd)
   {
+    if (cmd.contains("tube")) {
+      add_mesh(cmd, lumi_tube(cmd.at("file"), cmd.at("offset"), cmd.at("tube"),
+                              cmd.at("radius"), cmd.at("closed")));
+      return;
+    }
     const int nv = cmd.at("vertices"), nc = cmd.at("corners");
     const bool polygon = cmd.contains("faces");
     const int nf = cmd.value("faces", nc / 3), ne = cmd.value("edges", 0);
@@ -1265,10 +1273,12 @@ struct Bridge {
       }
       Reports reports;
       auto *re = sequence ? sequence : RE_NewSceneRender(scene);
+      const bool lumi = STREQ(scene->r.engine, "LUMI");
       if (cmd.value("persistent", false) && !sequence) {
         sequence = re;
         asd_set_sequence(re);
-        if (read(resolve("scene.render"), "engine") == "CYCLES") {
+        if (lumi) scene->r.mode |= R_PERSISTENT_DATA;
+        else if (read(resolve("scene.render"), "engine") == "CYCLES") {
           scene->r.mode |= R_PERSISTENT_DATA;
           asd_cycles_persistent(true);
         }
@@ -1290,7 +1300,9 @@ struct Bridge {
         throw runtime_error("Render interrupted");
       const bool cycles = read(resolve("scene.render"), "engine") == "CYCLES";
       string hardware;
-      if (cycles)
+      if (lumi)
+        hardware = asd_lumi_device();
+      else if (cycles)
         hardware = asd_cycles_device();
       else if (metal && GPU_backend_get_type() == GPU_BACKEND_METAL) {
         if (auto *name = GPU_platform_vendor())
@@ -1298,7 +1310,7 @@ struct Bridge {
       }
       if (hardware.empty())
         throw runtime_error("Native renderer did not use the requested device");
-      std::cout << "ASD3D_BACKEND " << (cycles ? "cycles" : "annabelle") << " "
+      std::cout << "ASD3D_BACKEND " << (lumi ? "lumi" : cycles ? "cycles" : "annabelle") << " "
                 << (metal ? "metal" : "cpu") << " " << hardware << std::endl;
     }
     else
@@ -1317,7 +1329,8 @@ int asd_run(bContext *C, const char *request)
   try {
     if (string(request) == "probe") {
       std::cout << "ASD3D_NATIVE_V" << ASD3D_NATIVE_PROTOCOL << " "
-                << (asd_has_metal() ? "metal" : "cpu") << std::endl;
+                << (asd_has_metal() ? "metal" : "cpu") << " "
+                << (lumi::metal_available() ? "metal" : "cpu") << std::endl;
       asd_cycles_exit();
       return 0;
     }
@@ -1325,6 +1338,7 @@ int asd_run(bContext *C, const char *request)
     Json input = Json::parse(file);
     asd_cycles_init(input.at("resources").get_ref<const string &>().c_str(),
                     input.at("device") == "metal");
+    asd_lumi_init(input.at("device") == "metal");
     Bridge bridge(C, input.at("device") == "metal");
     auto batch = [&](const Json &commands) {
       Json result;

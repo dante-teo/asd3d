@@ -67,7 +67,11 @@ if (action === "stage") {
 }
 const dryRun = action === "overlay";
 const buildCycles = cyclesBuild(process.env.ASD3D_CYCLES_VALIDATION);
-if (!["overlay", "checkout", "sync", "build", "blender", "flow"].includes(action ?? ""))
+if (
+  !["overlay", "checkout", "sync", "build", "blender", "flow"].includes(
+    action ?? "",
+  )
+)
   throw Error(
     "Use bun run engine check|upgrade|checkout|overlay|sync|build|blender|flow|stage",
   );
@@ -102,7 +106,8 @@ if (action === "sync" || action === "checkout") {
 }
 if (
   git("rev-parse", "HEAD") !== pin.commit ||
-  (!dryRun && git("rev-parse", "HEAD:" + lib) !== git("-C", lib, "rev-parse", "HEAD"))
+  (!dryRun &&
+    git("rev-parse", "HEAD:" + lib) !== git("-C", lib, "rev-parse", "HEAD"))
 )
   throw Error("Run native sync");
 if (
@@ -223,6 +228,10 @@ patch("source/blender/render/intern/pipeline.cc", (source) => {
         buildCycles.capture,
     ],
     [
+      "is_written = do_write_image_or_movie(",
+      'is_written = (STREQ(rd.engine, "LUMI") && asd_lumi_write_png(re, *scene, filepath_override)) || do_write_image_or_movie(',
+    ],
+    [
       "/* Keep after file save. */",
       `if (getenv("ASD3D_TRACE")) {
       using Ms = std::chrono::duration<double, std::milli>;
@@ -240,6 +249,7 @@ patch("source/blender/render/intern/pipeline.cc", (source) => {
     source.slice(0, start) +
     `
 static thread_local Render *asd_sequence = nullptr;
+bool asd_lumi_write_png(Render *, const Scene &, const char *);
 void asd_set_sequence(Render *next);
 void asd_set_sequence(Render *next)
 {
@@ -252,6 +262,20 @@ void asd_set_sequence(Render *next)
     source.slice(end)
   );
 });
+const lumiSource = (name: string) =>
+  readFileSync(join(here, "lumi", name), "utf8");
+// Compile the same shading functions for the CPU and Metal. Embed the source
+// in the executable so no toolchain, shader files or paths are needed at runtime.
+const shader = lumiSource("shaders.metal").replace('#include "kernel.hh"', () =>
+  lumiSource("kernel.hh"),
+);
+if (!dryRun) {
+  const header = join(src, "source/creator/lumi_shader.hh");
+  const next = 'R"metal(' + shader + ')metal"\n';
+  if (!existsSync(header) || readFileSync(header, "utf8") !== next)
+    writeFileSync(header, next);
+}
+const metalSource = join(here, "lumi/metal.mm");
 patch("source/creator/CMakeLists.txt", (s) =>
   s
     .replace(/^ +creator_(?:args|signals)\.cc\n/gm, "")
@@ -263,18 +287,27 @@ patch("source/creator/CMakeLists.txt", (s) =>
     )
     .replace(
       "set(SRC\n",
-      "set(SRC\n" +
-        ["bridge", "spatial", "mesh", "volume"]
+      `set_source_files_properties("${metalSource}" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")\n` +
+        `set(SRC\n  "${metalSource}"\n` +
+        [
+          "bridge",
+          "spatial",
+          "mesh",
+          "volume",
+          "lumi/scene",
+          "lumi/cpu",
+          "lumi/png",
+        ]
           .map((name) => `  "${join(here, name + ".cc")}"\n`)
           .join(""),
     )
     .replace(
       "set(INC\n",
-      "set(INC\n  ../../extern/json/include\n  ${CMAKE_BINARY_DIR}/source/blender/makesrna\n",
+      "set(INC\n  .\n  ../../extern/json/include\n  ${CMAKE_BINARY_DIR}/source/blender/makesrna\n",
     )
     .replace(
       "set(LIB\n",
-      "set(LIB\n  PRIVATE bf_intern_cycles\n  PRIVATE bf::bmesh\n  PRIVATE bf_editor_util bf_editor_geometry bf_editor_lattice bf_editor_uvedit\n",
+      "set(LIB\n  PRIVATE bf_intern_cycles\n  PRIVATE bf::bmesh\n  PRIVATE bf::dependencies::png\n  PRIVATE bf_editor_util bf_editor_geometry bf_editor_lattice bf_editor_uvedit\n",
     ),
 );
 lean(patch, pristine);
@@ -302,7 +335,13 @@ patch("source/blender/asset_system/intern/disk_file_hash_service.cc", (s) =>
   s.replaceAll("UNUSED_VARS(C, hash_algorithm", "UNUSED_VARS(hash_algorithm"),
 );
 if (dryRun) {
-  console.log("Validated", patched.size, "overlay files against", pin.tag, pin.commit);
+  console.log(
+    "Validated",
+    patched.size,
+    "overlay files against",
+    pin.tag,
+    pin.commit,
+  );
   process.exit(0);
 }
 // Restore retired edits on incremental builds. Keep unchanged timestamps

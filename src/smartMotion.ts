@@ -9,7 +9,7 @@ import {
   type observations,
 } from "./smart.ts";
 import type { LightCache } from "./lighting.ts";
-import type { Inputs } from "./inputs.ts";
+import { inputKey, type Inputs } from "./inputs.ts";
 
 const dependentFields = [
   "cache",
@@ -28,7 +28,11 @@ const dependentFields = [
 // Only independent transforms can bypass graph evaluation. The serialized
 // remainder includes object order, hierarchy, full mesh data and materials.
 // Never use object identity here: scripts can edit arrays in place.
-export function motionLayout(nodes: Nodes, samples: number) {
+export function motionLayout(
+  nodes: Nodes,
+  samples: number,
+  preview?: { inputs?: Inputs },
+) {
   const local = new Map<string, Camera | Transform>();
   const programs: Program[] = [];
   const structure: unknown[] = [samples];
@@ -42,22 +46,32 @@ export function motionLayout(nodes: Nodes, samples: number) {
     for (const [id, n] of Object.entries(list)) {
       const name = prefix + id;
       if ("native" in n) {
+        if (preview) return false;
         programs.push(n.native);
         if (excluded || n.bake === false) return false;
         structure.push([name, "native", n.bake, n.native.toString()]);
         continue;
       }
       if ("world" in n || "light" in n) {
-        structure.push([name, n, parent]);
+        structure.push([name, n, preview ? undefined : parent]);
         continue;
       }
       if ("camera" in n) {
         local.set(name, n);
-        if (needsCameraDirection(n)) return false;
-        const { camera, target, aperture, focus, ...rest } = n;
+        if (!preview && needsCameraDirection(n)) return false;
+        const { camera, target, aperture, focus, fov, ortho, ...rest } = n;
         // Enabling DOF adds a command. Once enabled its values can be rebound.
-        structure.push([name, rest, Object.keys(n), !!aperture]);
-        poses.set(name, JSON.stringify([parent, camera, target, aperture, focus]));
+        structure.push([
+          name,
+          rest,
+          Object.keys(n),
+          !!aperture,
+          preview ? [!!ortho, typeof target, typeof focus] : [fov, ortho],
+        ]);
+        poses.set(
+          name,
+          JSON.stringify([parent, camera, target, aperture, focus, fov, ortho]),
+        );
         continue;
       }
       if (!(
@@ -69,11 +83,23 @@ export function motionLayout(nodes: Nodes, samples: number) {
         "plane" in n ||
         "cylinder" in n ||
         "torus" in n ||
-        "tube" in n
+        "tube" in n ||
+        (preview &&
+          ("image" in n ||
+            "svg" in n ||
+            "text" in n ||
+            "strands" in n ||
+            "instances" in n))
       ))
         return false;
-      if (dependentFields.some((k) => k in n)) return false;
+      if (
+        dependentFields.some(
+          (k) => k in n && !(preview && (k === "modifiers" || k === "outline")),
+        )
+      )
+        return false;
       local.set(name, n);
+      if ("instances" in n) local.set(name + ".0", n.placements[0]!);
       const { at, rotate, scale, ...rest } = n;
       const pose = parent + JSON.stringify([at, rotate, scale]);
       poses.set(name, pose);
@@ -82,6 +108,14 @@ export function motionLayout(nodes: Nodes, samples: number) {
         structure.push([name, fields, Object.keys(n)]);
         if (!visit(group, name + ".", pose, excluded || rest.bake === false))
           return false;
+      } else if (preview && "mesh" in rest) {
+        const { mesh, faces, edges, uv, cornerUV, ...fields } = rest;
+        structure.push([
+          name,
+          fields,
+          Object.keys(n),
+          [mesh, faces, edges, uv, cornerUV].map(rowDigest),
+        ]);
       } else structure.push([name, rest, Object.keys(n)]);
     }
     return true;
@@ -90,11 +124,35 @@ export function motionLayout(nodes: Nodes, samples: number) {
   const json = JSON.stringify(structure);
   if (json.includes('"ref":')) return;
   return {
-    key: Bun.SHA256.hash(json, "hex"),
+    key: preview?.inputs
+      ? inputKey(structure, preview.inputs)
+      : Bun.SHA256.hash(json, "hex"),
     poses,
     local,
     programs,
   };
+}
+
+// Validated mesh rows can contain millions of numbers. Preserve row boundaries
+// and full precision without converting them to decimal strings each frame.
+function rowDigest(rows?: number[][]) {
+  if (!rows) return;
+  const hash = new Bun.CryptoHasher("sha256");
+  const block = new Float64Array(8192);
+  let used = 0;
+  function append(value: number) {
+    if (used === block.length) {
+      hash.update(block);
+      used = 0;
+    }
+    block[used++] = value;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    append(row.length);
+    for (let j = 0; j < row.length; j++) append(row[j]!);
+  }
+  return hash.update(block.subarray(0, used)).digest("hex");
 }
 
 // RNA resolves both the target and each field as paths. Only traverse
@@ -192,10 +250,42 @@ function bind(
   return { ...base, commands, programs: layout.programs.slice() };
 }
 
-// A template owns the validated state of exactly one native scene. A layout
-// change drops both. A native read can reuse compilation but clears validation.
-export function smartSequence(purpose: Purpose, inputs?: Inputs) {
+// Smart lighting validates a measured baseline. Lumi leaves validation to
+// the incremental planner, which needs the compiler's original command order.
+export function motionCompiler() {
   let template: Template | undefined;
+  return async (
+    layout: Layout | undefined,
+    frame: number,
+    build: () => Promise<Compiled>,
+  ) => {
+    if (layout && template?.key === layout.key)
+      return { compiled: bind(template.frame, layout, frame), template };
+
+    template = undefined;
+    const compiled = await build();
+    const { slots, sequence, commands, programs } = compiled;
+    // Persistent sequences with callbacks need a fresh evaluation.
+    const callbacks = sequence && (programs.length || sequence.direction || sequence.rig);
+    if (layout && slots && !callbacks) {
+      template = {
+        key: layout.key,
+        // Commands may reference mutable script data. Slot indices, ownership
+        // and the immutable binary payload can be shared across all frames.
+        frame: {
+          ...compiled,
+          slots,
+          programs: [],
+          commands: structuredClone(commands),
+        },
+      };
+    }
+    return { compiled, template };
+  };
+}
+
+export function smartSequence(purpose: Purpose, inputs?: Inputs) {
+  const compile = motionCompiler();
   return async function prepare(
     layout: Layout | undefined,
     nodes: Nodes,
@@ -203,24 +293,7 @@ export function smartSequence(purpose: Purpose, inputs?: Inputs) {
     excluded: Set<string> | undefined,
     build: () => Promise<Compiled>,
   ) {
-    let compiled: Compiled;
-    if (layout && template?.key === layout.key) {
-      compiled = bind(template.frame, layout, frame);
-    } else {
-      compiled = await build();
-      template =
-        layout && compiled.slots
-          ? {
-              key: layout.key,
-              frame: {
-                ...compiled,
-                slots: compiled.slots,
-                programs: [],
-                commands: structuredClone(compiled.commands),
-              },
-            }
-          : undefined;
-    }
+    const { compiled, template } = await compile(layout, frame, build);
 
     async function observe(b: Session) {
       const { objects } = await measure(

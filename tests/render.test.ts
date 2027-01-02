@@ -706,6 +706,7 @@ integration(
       ).options;
       expect(engines).toContain("CYCLES");
       expect(engines).toContain("BLENDER_EEVEE");
+      expect(engines).toContain("LUMI");
       run(cli("init", root));
       writeFileSync(
         join(root, "scenes/studio/setup.ts"),
@@ -866,8 +867,8 @@ export default scene(({engine,samples})=>({
   main:{camera:[0,-4,1]},
   test:{native:async b=>{
     const annabelle=engine==="annabelle"
-    if(await b.get("scene.render.engine")!==(annabelle?"BLENDER_EEVEE":"CYCLES"))throw Error("engine mismatch")
-    if(await b.get(annabelle?"scene.eevee.taa_render_samples":"scene.cycles.samples")!==samples)throw Error("samples mismatch")
+    if(await b.get("scene.render.engine")!==(annabelle?"BLENDER_EEVEE":engine.toUpperCase()))throw Error("engine mismatch")
+    if(await b.get(annabelle?"scene.eevee.taa_render_samples":"scene."+engine+".samples")!==samples)throw Error("samples mismatch")
   }}
 }))
 `,
@@ -892,6 +893,24 @@ export default scene(({engine,samples})=>({
       expect(cycles.engine).toBe("Cycles");
       expect(cycles.hardware.length).toBeGreaterThan(0);
       const doctor = JSON.parse(run(cli("doctor")));
+      const [lumi] = JSON.parse(
+        run(
+          cli(
+            "render",
+            root,
+            "--shot",
+            "poster",
+            "--engine",
+            "lumi",
+            "--device",
+            "auto",
+          ),
+        ),
+      );
+      expect(lumi.engine).toBe("Lumi");
+      expect(lumi.device).toBe(doctor.renderer.lumiDevice);
+      expect(lumi.hardware.length).toBeGreaterThan(0);
+      if (process.env.ASD3D_REQUIRE_METAL) expect(lumi.device).toBe("metal");
       if (doctor.renderer.device === "metal") {
         for (const name of ["annabelle", "cycles"]) {
           const [result] = JSON.parse(
@@ -1248,7 +1267,7 @@ export default shot(({t})=>({actor:{at:[1.4*t-.7,0,1]},main:{camera:[-.2,-4,1]}}
 );
 
 integration(
-  "baked water, smoke and fire replay from disk in both engines without a live solve",
+  "baked water, smoke and fire replay from disk across engines without a live solve",
   () => {
     const dir = mkdtempSync(join(tmpdir(), "asd3d-simulation-"));
     const root = "examples/Fluids.asd3d";
@@ -1272,7 +1291,7 @@ integration(
         "25",
       ];
       for (const engine of engines) {
-        const device = engine === "cycles" ? "cpu" : "metal";
+        const device = engine === "annabelle" ? "metal" : "cpu";
         const [cached] = JSON.parse(
           run(
             cli(

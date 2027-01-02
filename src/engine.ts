@@ -26,13 +26,15 @@ export function engine() {
     throw Error("Native engine revision mismatch");
   if (info.protocol !== protocol)
     throw Error("Native engine protocol mismatch. Run bun run engine build.");
-  const device = probe(executable);
+  const { device, lumiDevice } = probe(executable);
   return {
     executable,
     mantaflow: mantaflowLibrary(),
-    engines: device === "metal" ? ["cycles", "annabelle"] : ["cycles"],
+    engines:
+      device === "metal" ? ["cycles", "annabelle", "lumi"] : ["cycles", "lumi"],
     resources: join(dir, info.assets),
     device,
+    lumiDevice,
     version: pin.tag.slice(1),
     commit: pin.commit,
     digest: new Bun.CryptoHasher("sha256")
